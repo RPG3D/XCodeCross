@@ -1,0 +1,177 @@
+# ============================================================================
+# 1. Local Toolchains, Apple SDKs & Extracted Profiles (BYO-SDK, never commit)
+# ============================================================================
+toolchain/
+sdks/
+profiles/
+*.xip
+*.pkg
+
+# ============================================================================
+# 2. Local Security, Signing Credentials & Secrets (never commit)
+# ============================================================================
+# Apple certificates, private keys, provisioning profiles & App Store Connect API keys
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.cer
+*.crt
+*.der
+*.csr
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+*api_key*.json
+*api-key*.json
+*notary*.json
+*credential*.json
+*secret*
+*password*
+*.pass
+*.pwd
+certs/
+keys/
+secrets/
+signing/
+
+# SSH keys & local environment / machine-specific config
+id_rsa*
+id_ed25519*
+*.ppk
+known_hosts
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.toml
+*.local.yaml
+*.local.yml
+
+# ============================================================================
+# 3. Compiled Binaries & Build Artifacts
+# ============================================================================
+# Locally built native drivers/tools (keep bin/xcross.cmd)
+bin/*.exe
+bin/*.pdb
+bin/*.dll
+
+# Rust / C / C++ / Objective-C / Metal / Ninja build outputs
+target/
+build/
+out/
+dist/
+stage/
+staging/
+artifacts/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.air
+*.metallib
+*.d
+*.pch
+*.gch
+*.pcm
+build.ninja
+.ninja_deps
+.ninja_log
+
+# Apple bundles, archives & Xcode user/derived data
+*.ipa
+*.app/
+*.dmg
+*.dSYM/
+*.xcarchive/
+*.xcresult/
+DerivedData/
+xcuserdata/
+*.xcuserdatad/
+*.xcuserstate
+*.moved-aside
+
+# Local sample projects & test fixtures (never commit)
+samples/
+
+# ============================================================================
+# 4. Unreal Engine Local Build, Cache & Generated Workspace Files
+# ============================================================================
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.uproject.bak
+
+# ============================================================================
+# 5. Temporary Files, Logs, Test Outputs & Runtime Artifacts
+# ============================================================================
+logs_tmp_check/
+tmp/
+temp/
+logs/
+test-out/
+test-results/
+test_output/
+canary-out/
+diff-out/
+sim-out/
+screenshots/
+captures/
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
+*.swp
+*.swo
+*~
+*.crash
+*.ips
+*.dmp
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.lck
+vnc_desktop.lock
+unity_build.lock
+
+# ============================================================================
+# 6. Agent Workspace, Python, IDE & OS Artifacts
+# ============================================================================
+.ultragamestudio/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+.vs/
+*.iml
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini

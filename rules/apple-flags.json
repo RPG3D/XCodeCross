@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "description": "Externalized Apple Clang / ld64 flag translation policy for XCodeCross. Edit this file when Apple Xcode adds new private flags without recompiling xcross-driver.",
+  "strip_exact": [
+    "-fapple-link-rtlib",
+    "-fmodules-validate-once-per-build-session",
+    "-fbuild-session-timestamp",
+    "-fmodules-validate-system-headers",
+    "-fstrict-modules-decluse",
+    "-fpascal-strings",
+    "-fasm-blocks",
+    "-fobjc-abi-version=2",
+    "-fobjc-legacy-dispatch",
+    "-Wnon-modular-include-in-framework-module",
+    "-Werror=non-modular-include-in-framework-module",
+    "-Wl-no_pie",
+    "-Wl,-ld_classic",
+    "-Wl,-ld_new",
+    "-Wl,-no_deduplicate",
+    "-Wl,-no_adhoc_codesign",
+    "-Wl,-adhoc_codesign",
+    "-Wl,-no_warn_duplicate_libraries",
+    "-Wl,-make_mergeable"
+  ],
+  "strip_with_arg": [
+    "-index-store-path",
+    "-index-unit-output-path",
+    "-ivfsstatcache",
+    "-serialize-diagnostics",
+    "-fdiagnostics-serialized-diagnostics",
+    "-fmodules-cache-path",
+    "-dependency_info",
+    "-Xlinker,-dependency_info",
+    "-add_ast_path",
+    "-fmodule-map-file-home-is-cwd"
+  ],
+  "strip_prefixes": [
+    "-Wl,-ios_version_min,",
+    "-Wl,-iphoneos_version_min,",
+    "-Wl,-ios_simulator_version_min,",
+    "-Wl,-macosx_version_min,",
+    "-Wl,-macos_version_min,",
+    "-Wl,-sdk_version,",
+    "-Wl,-dependency_info,",
+    "-Wl,-object_path_lto,",
+    "-Wl,-final_output,",
+    "-fbuild-session-file=",
+    "-fmodules-prune-interval=",
+    "-fmodules-prune-after=",
+    "-fmodules-user-build-path="
+  ],
+  "rewrite_exact": {
+    "-ObjC++": "-x objective-c++",
+    "-Wl,-objc_abi_version,2": ""
+  },
+  "rsp_trigger_substrings": [
+    "/Applications/Xcode",
+    "-fapple-link-rtlib",
+    "-index-store-path",
+    "-ivfsstatcache",
+    "-serialize-diagnostics",
+    "-miphoneos-version-min",
+    "-mios-version-min",
+    "-miphonesimulator-version-min",
+    "-mios-simulator-version-min",
+    "-mmacosx-version-min",
+    "-mmacos-version-min",
+    "-arch "
+  ],
+  "platform_extra_compile_flags": {
+    "ios": [],
+    "iossim": [],
+    "macos": []
+  },
+  "platform_extra_link_flags": {
+    "ios": [],
+    "iossim": [],
+    "macos": []
+  }
+}
