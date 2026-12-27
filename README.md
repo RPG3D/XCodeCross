@@ -10,14 +10,14 @@
 
 ## 实测验证效果
 
-以下 **18 组高画质实机画面** 均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构与 20/20 跨引擎长稳 Soak 全量验收）：
+以下 **12 款独立官方工程**（Unity 4 + UE5 4 + UE4 4，**一游一图零重复**）均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构验收）：
 
 ![XCodeCross 纯 Windows 跨引擎编译与运行实测画廊](docs/images/verification-showcase.png)
 
-| 验证维度 | 代表工程 / 产物 | 目标平台与架构 | 验收结果 |
+| 验证维度 | 代表工程 / 产物（一游一图） | 目标平台与架构 | 验收结果 |
 | :--- | :--- | :--- | :--- |
-| **Unity 2022 (URP / 2D)** | `BoatAttack`（URP 3D 水面多场景） / `Trash Dash`（3D 跑酷） / `Chop Chop`（冒险手游） / `2D Lights`（法线与动态阴影） | iOS `arm64` | 2700s–3600s 长稳 Soak PASS |
-| **Unreal Engine 5.5.1** | **Lyra Starter Game**（官方旗舰） / `StarterContent`（MobileHDR PBR） / `Vehicle`（Chaos 跑车） / `ThirdPerson` / `OpenWorld` | iOS `arm64` | 1800s–3600s 长稳 Soak PASS |
+| **Unity 2022 (URP / 2D)** | `BoatAttack`（URP 3D 水面竞速） / `Trash Dash`（3D 跑酷） / `Chop Chop`（冒险手游） / `2D Lights`（法线与动态阴影） | iOS `arm64` | 2700s–3600s 长稳 Soak PASS |
+| **Unreal Engine 5.5.1** | **Lyra Starter Game**（官方旗舰） / `StarterContent`（MobileHDR PBR） / `Vehicle`（Chaos 跑车） / `ThirdPerson` | iOS `arm64` | 1800s–3600s 长稳 Soak PASS |
 | **Unreal Engine 4.27.2** | `MobileStarterContent`（PBR 云海） / `Paper2D` 横版卷轴 / C++ `ThirdPerson` / `TopDown` 光影 | iOS `arm64` | 1800s–3600s 长稳 Soak PASS |
 | **原生 macOS & iOS Xcode** | `Canary 1–5`（`.xcodeproj` → `.app` / `.ipa` / UDZO `.dmg`） | macOS `arm64` Native + `x86_64` Rosetta 2 / iOS `arm64` | Hardened Runtime + 双架构 Metal Compute & Live Frames PASS |
 
