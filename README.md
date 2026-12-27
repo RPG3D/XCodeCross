@@ -10,7 +10,7 @@
 
 ## 实测验证效果
 
-以下 **12 款独立官方工程**（Unity 4 + UE5 4 + UE4 4，**一游一图零重复**）均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构验收）：
+以下 **12 款独立官方工程**（含 4 款 Unity 2022、4 款 UE 5.5.1、4 款 UE 4.27.2，**一游一图零重复**）均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构验收）：
 
 ![XCodeCross 纯 Windows 跨引擎编译与运行实测画廊](docs/images/verification-showcase.png)
 
