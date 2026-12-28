@@ -14,6 +14,7 @@ Supports:
 from __future__ import annotations
 
 import fnmatch
+import io
 import os
 import re
 import shlex
@@ -137,6 +138,28 @@ def entries_from_pbx_dict(raw_dict: dict[str, Any]) -> list[SettingEntry]:
     return entries
 
 
+def _path_words(text: str, scalar: bool) -> list[tuple[str, str]]:
+    """Keep both the parsed argument and its spelling, including quotes."""
+    stream = io.StringIO(text)
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if scalar:
+        # The caller already established a single argument. Remove inner
+        # quotes and process escapes without splitting or folding spaces.
+        lexer.whitespace = ""
+    words = []
+    start = 0
+    try:
+        for token in lexer:
+            end = stream.tell()
+            words.append((token, text[start:end].strip()))
+            start = end
+    except ValueError:
+        return [(text, text)] if scalar else [(token, token) for token in text.split()]
+    return words
+
+
 def _normalize_to_str(val: Any) -> str:
     if isinstance(val, list):
         parts = []
@@ -180,6 +203,7 @@ class BuildSettingsResolver:
     def __init__(self, layers: list[list[SettingEntry]], context: dict[str, str]) -> None:
         self.context = {k.lower(): v for k, v in context.items()}
         self.merged: dict[str, str] = {}
+        self._arrays: set[str] = set()
         for layer in layers:
             self._apply_layer(layer)
 
@@ -196,9 +220,14 @@ class BuildSettingsResolver:
             for ent in items:
                 prev = self.merged.get(key, "")
                 cur_str = _normalize_to_str(ent.value)
-                if "$(inherited)" in cur_str or "${inherited}" in cur_str:
+                inherits = "$(inherited)" in cur_str or "${inherited}" in cur_str
+                if inherits:
                     cur_str = cur_str.replace("$(inherited)", prev).replace("${inherited}", prev)
                 self.merged[key] = cur_str.strip()
+                if isinstance(ent.value, list):
+                    self._arrays.add(key)
+                elif not inherits:
+                    self._arrays.discard(key)
 
     def get(self, key: str, default: str = "") -> str:
         if key not in self.merged:
@@ -228,15 +257,52 @@ class BuildSettingsResolver:
         return expanded
 
     def as_list(self, key: str) -> list[str]:
-        val = self.get(key, "").strip()
+        return self._list_tokens(key, key.endswith("_SEARCH_PATHS"), ())
+
+    def _list_tokens(self, key: str, paths: bool, parents: tuple[str, ...], *, scalar: bool = False) -> list[str]:
+        # A single $(PROJECT_DIR)/Core token can expand into a directory with
+        # spaces. Preserve that boundary without changing ARCHS or flag lists.
+        if key in parents:
+            raise ValueError(f"Recursive search path setting: {key}")
+        val = (self.merged.get(key, "") if paths else self.get(key, "")).strip()
         if not val:
             return []
-        try:
-            # posix=True handles quoted paths with spaces while keeping Windows paths safe
-            # Normalize unescaped backslashes carefully when splitting
-            tokens = shlex.split(val, posix=True)
-        except ValueError:
-            tokens = val.split()
+        if paths:
+            # Avoid shlex treating Windows separators as escapes. Keep Xcode's
+            # backslash-escaped spaces and quoted strings intact.
+            val = re.sub(r"""\\(?=[^\s"'])""", "/", val)
+            # PBX scalar roots such as PROJECT_DIR may already have lost their
+            # quotes. Keep one absolute path intact unless another path starts.
+            if (
+                parents and key not in self._arrays and not key.endswith("_PATHS")
+                and re.match(r"^(?:[A-Za-z]:)?/", val)
+                and not re.search(r"""\s+(?:(?:[A-Za-z]:)?/|\.{1,2}/|\$[({]|["'])""", val)
+            ):
+                scalar = True
+
+            def inline_root(match: re.Match[str]) -> str:
+                # A quoted root reused as $(ROOT)/Headers contributes one
+                # directory without copying the setting's quotes into argv.
+                name = (match[1] or match[2]).strip()
+                if name in self.merged:
+                    items = self._list_tokens(name, True, (*parents, key), scalar=True)
+                    return items[0] if items else ""
+                return match[0]
+
+            tokens = []
+            for token, spelling in _path_words(val, scalar):
+                # Only a bare reference splices a list into the caller.
+                ref = None if scalar else _VAR_REF_RE.fullmatch(spelling)
+                name = (ref[1] or ref[2]).strip() if ref else ""
+                if name in self.merged:
+                    tokens.extend(self._list_tokens(name, True, (*parents, key)))
+                else:
+                    tokens.append(self.expand(_VAR_REF_RE.sub(inline_root, token)))
+        else:
+            try:
+                tokens = shlex.split(val, posix=True)
+            except ValueError:
+                tokens = val.split()
         return [t for t in tokens if t and t != "$(inherited)" and t != "${inherited}"]
 
     def as_bool(self, key: str, default: bool = False) -> bool:

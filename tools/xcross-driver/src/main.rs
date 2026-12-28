@@ -488,6 +488,8 @@ impl LoadedProfile {
             .or_else(|| env::var("XCROSS_PROFILE").ok().filter(|s| !s.trim().is_empty()));
 
         let mut candidate_json: Option<PathBuf> = None;
+        // Python can pass the synthesized SDK profile back by name.
+        let legacy = requested.as_deref() == Some("legacy-sdks");
 
         if let Some(ref req) = requested {
             let p = PathBuf::from(req);
@@ -497,12 +499,12 @@ impl LoadedProfile {
                 candidate_json = Some(p.join("profile.json"));
             } else if profiles_dir.join(req).join("profile.json").exists() {
                 candidate_json = Some(profiles_dir.join(req).join("profile.json"));
-            } else {
+            } else if !legacy {
                 eprintln!("[xcross] WARNING: requested profile '{}' not found under {}", req, profiles_dir.display());
             }
         }
 
-        if candidate_json.is_none() {
+        if candidate_json.is_none() && !legacy {
             let active_file = profiles_dir.join("active.json");
             if let Ok(txt) = fs::read_to_string(&active_file) {
                 if let Some(val) = JsonParser::parse(&txt) {
@@ -516,7 +518,7 @@ impl LoadedProfile {
             }
         }
 
-        if candidate_json.is_none() && profiles_dir.exists() {
+        if candidate_json.is_none() && !legacy && profiles_dir.exists() {
             if let Ok(entries) = fs::read_dir(&profiles_dir) {
                 let mut found: Vec<PathBuf> = entries
                     .flatten()

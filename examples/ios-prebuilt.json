@@ -1,0 +1,14 @@
+{
+  "ipa": "../out/input/Example.ipa",
+  "binary": "../out/debug/Example",
+  "dsym": "../out/input/Example.dSYM",
+  "frameworks": "../out/debug/Frameworks",
+  "output": "../out/debug/ForSigning.ipa",
+  "bundle_id": "org.example.app.debug",
+  "allow_team_suffix": true,
+  "source_map": {
+    "/build/src": "../out/source"
+  },
+  "breakpoint": "Game.cpp:42",
+  "expect_function": "Game::Tick"
+}

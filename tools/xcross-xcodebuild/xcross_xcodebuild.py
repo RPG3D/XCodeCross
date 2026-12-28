@@ -25,8 +25,8 @@ for _p in (str(_TOOLS_DIR), str(_TOOLS_DIR / "xcross-proj"), str(_ROOT_DIR / "ad
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from build_executor import execute_build_plan
-from pbxproj_loader import PbxProjectGraph, resolve_project_from_workspace, resolve_scheme
+from build_executor import execute_build_plan  # noqa: E402
+from pbxproj_loader import PbxProjectGraph, resolve_project_from_workspace, resolve_scheme  # noqa: E402
 
 
 def _split_xcodebuild_overrides(unknown_args: list[str]) -> tuple[dict[str, str], list[str]]:
@@ -167,7 +167,7 @@ def main() -> int:
             configuration=config,
             sdk=plan["platform"],
             xcross_root=args.xcross_root.resolve(),
-            profile_name=plan["profile"]["name"],
+            profile_name=args.profile,
             ue_root_opt=args.ue_root,
             out_dir_opt=args.out_dir,
             ipa_out_opt=args.ipa_out,
@@ -178,6 +178,9 @@ def main() -> int:
             mobileprovision=args.mobileprovision,
             max_jobs=args.jobs,
             skip_compile=args.skip_compile,
+            no_pack=args.no_pack,
+            no_sign=args.no_sign,
+            force_debug_info=cli_overrides.get("GCC_GENERATE_DEBUGGING_SYMBOLS", "").upper() == "YES",
         )
 
     # Generic Native Xcode BuildPlan Execution

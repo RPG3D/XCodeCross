@@ -40,9 +40,9 @@ for _p in (str(_TOOLS_DIR), str(_PACK_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from xcross_core.profile import XcodeProfile, load_profile, normalize_platform_key
-from xcross_dmg import create_udzo_dmg_from_dir
-from xcross_icns import generate_icns
+from xcross_core.profile import XcodeProfile, load_profile, normalize_platform_key  # noqa: E402
+from xcross_dmg import create_udzo_dmg_from_dir  # noqa: E402
+from xcross_icns import generate_icns  # noqa: E402
 
 MACH_O_MAGICS = {
     b"\xfe\xed\xfa\xce",  # MH_MAGIC
@@ -412,7 +412,7 @@ def run_rcodesign(
     for_notarization: bool = False,
     timestamp_url: str | None = None,
 ) -> None:
-    cmd = [str(rcodesign), "sign"]
+    cmd = [str(rcodesign.resolve()), "sign"]
     if binary_identifier and target.is_file():
         cmd.extend(["--binary-identifier", binary_identifier])
     elif target.is_file():
@@ -441,8 +441,12 @@ def run_rcodesign(
         run_cwd = entitlements_xml.resolve().parent
         cmd.extend(["--entitlements-xml-file", entitlements_xml.name])
     cmd.append(str(target.resolve()))
-    print(f"[sign] {' '.join(cmd)}")
-    subprocess.run(cmd, cwd=run_cwd, check=True)
+    # Do not return a command line containing a P12 password in console or JSON logs.
+    print(f"[sign] {target}")
+    try:
+        subprocess.run(cmd, cwd=run_cwd, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"rcodesign exited with code {exc.returncode} signing {target}") from None
 
 
 def sign_app_bundle_nested(

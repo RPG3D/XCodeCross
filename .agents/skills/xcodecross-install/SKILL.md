@@ -7,7 +7,7 @@ description: >-
   Simulator lanes, remote Mac macOS hosts (with native arm64 & Rosetta 2 x86_64
   execution), and capture live TigerVNC Mac desktop screenshots for visual QA.
   Use when the user asks to install an IPA/DMG/App, run on iPhone/Simulator/Mac,
-  pull logs/screenshots/crash reports, or visually verify via TigerVNC.
+  pull logs/screenshots/crash reports, debug a physical iPhone with LLDB, or visually verify via TigerVNC.
 ---
 
 # XCodeCross 安装部署与实机验收指南 (`xcodecross-install`)
@@ -18,7 +18,9 @@ description: >-
 
 ## 1. USB 直连 iOS 真机 (`install ios-device`)
 
-底层调用纯 Rust 原生 Windows 桥接 `bin\xcross-device.exe`（不依赖 Mac）。
+`install ios-device` 优先调用 Rust 桥接，未构建时使用 Python。`device` 和 `debug` 走仓库的 Python 设备桥。按[Windows 真机指南](../../../docs/windows-ios-debug.md)准备虚拟环境。
+
+源码调试可先用 `debug check --json` 单独验证连接，再从本地配置运行 `debug status`、`debug offline`、`debug smoke`。保留用户已有 App 数据，普通附加复用现有 PID。仅按项目约定用 `debug resources --dry-run` 清点后同步所需文件。`0xe8008021` 先核对免费名额，`0xe8008026` 先核对开发者信任和联网验证。
 
 ### Step 1：探测设备与准备环境
 ```powershell

@@ -8,6 +8,24 @@
 
 ---
 
+## Windows 本机调试 iPhone
+
+从 [Windows 真机调试指南](docs/windows-ios-debug.md) 选择入口。已有 App 和匹配符号可以直接附加，无需登录 Mac 的 Xcode。仅在本机编译时准备 SDK、LLVM 和构建工具。配置中的包体、编译命令、项目、引擎、符号、源码映射与资源路径可独立替换。
+
+| 起点 | 示例配置 | 常用命令 |
+| --- | --- | --- |
+| 拿到 IPA 和匹配 dSYM | [ios-prebuilt.json](examples/ios-prebuilt.json) | `debug extract`、`debug offline` |
+| 从源码构建原生 App | [ios-native.json](examples/ios-native.json) | `debug build`、`debug symbols` |
+| 游戏包体和引擎分开，使用支持 Windows 本地 iOS 构建的 UBT 或项目命令 | [ios-ue.json](examples/ios-ue.json) | `debug build`、`debug stage` |
+
+```powershell
+# 预览配置，不取包、不构建、不访问设备
+.\bin\xcross.cmd debug plan --config .\examples\ios-prebuilt.json --json
+.\bin\xcross.cmd debug --help
+```
+
+签装可选 Sideloadly 交互授权或自备 P12 和开发描述文件。`debug check` 验证 USB 调试服务，`debug smoke` 验证真实断点并分离，`debug attach` 进入交互式 LLDB。详见[签装、续签、资源同步和报错处理](docs/windows-ios-debug.md#3-签装和续签)。
+
 ## 实测验证效果
 
 以下 **12 款独立官方工程**（含 4 款 Unity 2022、4 款 UE 5.5.1、4 款 UE 4.27.2，**一游一图零重复**）均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构验收）：
@@ -33,7 +51,7 @@
 | `bin/` | 稳定核心驱动 | 多入口 Rust 驱动：`xcross-{driver,cc,cxx,ld,ar,libtool,lipo,strip,nm,objdump,readobj}.exe` |
 | `tools/xcross_core/` | 共享核心库 | 统一版本化 `XcodeProfile` 解析器 |
 | `tools/sdk-extractor/` | 资产提取器 | `pull-mac` / `extract-xip` / `extract-tar` / `create-profile` / `list-profiles` / `use-profile` / `verify` |
-| `tools/xcross-cli/` | 统一 AI-First 门面 | `xcross.py` + `bin/xcross.cmd`（全子命令支持 `--json`，统一编排编译/打包/签名/安装/更新） |
+| `tools/xcross-cli/` | 统一 AI-First 门面 | `xcross.py` + `bin/xcross.cmd`，统一编排编译、打包、签名、安装、调试和更新 |
 | `.agents/skills/` | AI Skill 套件 | 6 个模块化 Skill（`xcodecross`、`xcodecross-build`、`xcodecross-pack`、`xcodecross-sign`、`xcodecross-install`、`xcodecross-update`），通过 `scripts/install_skills.py` 跨 Agent 零复制挂载 |
 | `tools/xcross-proj/` | 通用 Xcode 前端 | `openstep_plist.py` + `xcconfig.py` + `pbxproj_loader.py` → `BuildPlan IR` → `build_executor.py` (`build.ninja` + 并行增量 DAG) |
 | `tools/xcross-xcodebuild/` | 统一编译入口 | 通用 `xcodebuild` 兼容驱动（`-project`/`-workspace`/`-scheme`/`-target`/`-sdk`/`-arch`/`KEY=VALUE`） |
@@ -49,6 +67,8 @@
 ## 快速开始
 
 ### 1. 检查当前激活的 Xcode Profile 与工具链
+首次从源码构建时，先运行 `.\scripts\build-driver.ps1` 生成仓库未分发的驱动入口，再[准备本地 SDK](docs/windows-ios-debug.md#从原生工程在-windows-生成调试包)。
+
 ```powershell
 .\bin\xcross-driver.exe doctor
 python .\tools\sdk-extractor\xcross_sdk_extract.py list-profiles
@@ -91,7 +111,7 @@ python .\tools\sdk-extractor\xcross_sdk_extract.py list-profiles
    ```
 
 ### 4. AI Skill 封装与统一 CLI (`bin\xcross.cmd`)
-面向 AI Agent 提供统一结构化入口（全子命令支持 `--json`）及 6 个按职责拆分的渐进披露 Skill：
+面向 AI Agent 提供统一结构化入口（批处理使用 `--json`，交互式 LLDB 直接使用终端）及 6 个按职责拆分的渐进披露 Skill。
 - `xcodecross`（总控路由 & `doctor`）
 - `xcodecross-build`（编译任意 `.xcodeproj`/`.xcworkspace` + Universal `xcross-lipo`）
 - `xcodecross-pack`（打包 `.app`/`.ipa`/`.icns`/UDZO `.dmg`）

@@ -6,12 +6,20 @@ description: >-
   and Xcode SDK lifecycle toolkit for Apple targets (iOS .ipa, iOS Simulator,
   macOS Universal arm64+x86_64 .app/.dmg). Use when the user asks to build, pack,
   sign, install, test, or update Xcode projects/artifacts on Windows, or to run
-  end-to-end Apple delivery across multiple stages.
+  end-to-end Apple delivery, attach LLDB to an iPhone or verify source breakpoints.
 ---
 
 # XCodeCross 总控指南（Windows 原生 Apple 交叉编译与交付）
 
-> **统一入口 CLI**：`D:\XCodeCross\bin\xcross.cmd`（支持在任意工作区直接调用，所有子命令均支持 `--json` 机器可读输出）。若设置环境变量 `XCROSS_ROOT`，工具自动定位该根目录。
+> 统一入口是仓库下的 `bin\xcross.cmd`。下文示例根目录可替换，批处理使用 `--json`，交互式 LLDB 使用终端。
+
+## Windows 真机调试优先按已有产物选择入口
+
+先读[操作指南](../../../docs/windows-ios-debug.md)。用 `debug plan --config <配置> --json` 核对本地路径，保持 IPA 来源、项目、引擎、编译命令、符号和源码映射独立。只执行用户信任的取包与构建命令，禁止假设特定盘符或包管理器。
+
+- 已安装调试签名 App 时先 `debug status`、`debug check` 和 `debug offline`。不要求 SDK、rcodesign 或重新安装。
+- 新包需要签装时可在 Windows 交互使用 Sideloadly，也可以用已有开发证书。不要索取 Apple 密码或验证码。
+- 只有 `debug smoke` 真实命中预期断点，才报告源码调试成功。未验证的构建、自动续签或设备状态必须单列。
 
 ## 1. 先检查环境（1 秒快检）
 

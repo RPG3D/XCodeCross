@@ -101,6 +101,7 @@ enum Commands {
         ipa: PathBuf,
         #[arg(long)]
         no_verify: bool,
+        /// Uninstall the target and delete its sandbox before installation, even with --no-verify
         #[arg(long)]
         clean: bool,
     },
@@ -219,6 +220,7 @@ enum Commands {
         screenshot_delay: f64,
         #[arg(long, default_value_t = 1280)]
         max_dim: u32,
+        /// Uninstall the target and delete its sandbox before installation, even with --no-verify
         #[arg(long)]
         clean: bool,
         #[arg(long)]

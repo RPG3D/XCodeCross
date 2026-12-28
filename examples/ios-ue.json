@@ -1,0 +1,26 @@
+{
+  "project": "F:/Work/Project/Game.uproject",
+  "engine_root": "D:/Engines/Custom UE",
+  "target": "Game",
+  "configuration": "Development",
+  "ipa": "E:/Artifacts/Development.ipa",
+  "binary": "F:/Work/Project/Binaries/IOS/Game",
+  "dsym": "E:/Symbols/Game.dSYM",
+  "frameworks": "E:/Symbols/Frameworks",
+  "output": "E:/Artifacts/ForSigning.ipa",
+  "bundle_id": "org.example.game.debug",
+  "allow_team_suffix": true,
+  "executable": "Game",
+  "source_map": {
+    "/build/engine/Engine": "D:/Engines/Custom UE/Engine",
+    "/build/project/Source": "F:/Work/Project/Source"
+  },
+  "breakpoint": "FEngineLoop::Tick",
+  "expect_function": "FEngineLoop::Tick",
+  "resources": [
+    {
+      "source": "E:/Content/*.pak",
+      "destination": "Documents/Content/Paks/"
+    }
+  ]
+}

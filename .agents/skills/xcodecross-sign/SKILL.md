@@ -13,6 +13,8 @@ description: >-
 
 # XCodeCross 签名、重签与公证指南 (`xcodecross-sign`)
 
+Windows 个人开发调试可用 `debug sideloadly` 交给用户在桌面工具内登录，或使用已有 P12 和开发描述文件。`waiting_for_user` 只表示已交给桌面程序。按[签装与续签指南](../../../docs/windows-ios-debug.md#3-签装和续签)回读 `debug status`，区分安装、信任、主程序权限与描述文件权限。不要收集或记录密码、验证码。
+
 > **统一入口**：`D:\XCodeCross\bin\xcross.cmd sign <bundle|resign-ipa|verify|notarize|inspect>`。
 > 底层封装 `rcodesign 0.29.0`（位于 `toolchain/rcodesign/.../rcodesign.exe`），已内置**由内向外嵌套签名顺序**与 **Windows Entitlements 路径避坑**。
 

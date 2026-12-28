@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import inspect
 import io
 import json
@@ -11,8 +12,6 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-
-from packaging.version import Version
 
 from .errors import ExitCode, XCrossDeviceError
 from .ipa_inspect import inspect_ipa_or_app, parse_mobileprovision_bytes
@@ -24,12 +23,63 @@ async def _maybe_await(val: Any) -> Any:
     return val
 
 
+def _device_error_message(exc: Exception) -> str:
+    """Include the NSError chain, without serializing the entire DTX userInfo dictionary."""
+    error = getattr(exc, "error", None)
+    parts: list[str] = []
+    seen: set[int] = set()
+    while error is not None and hasattr(error, "domain") and id(error) not in seen:
+        seen.add(id(error))
+        meta = getattr(error, "user_info", None) or {}
+        keys = (
+            "NSLocalizedDescription", "NSLocalizedFailureReason",
+            "NSLocalizedRecoverySuggestion", "BSErrorCodeDescription",
+        )
+        message = " ".join(str(meta[key]) for key in keys if meta.get(key))
+        code = getattr(error, "code", "?")
+        if isinstance(code, int) and code & 0xFFFF0000 == 0xE8000000:
+            code = f"0x{code & 0xFFFFFFFF:08x}"
+        parts.append(f"{error.domain}({code}) {message}".rstrip())
+        error = meta.get("NSUnderlyingError")
+    return " -> ".join(parts) or str(exc) or type(exc).__name__
+
+
 def _map_exception(exc: Exception, fallback_code: int = ExitCode.GENERAL_ERROR) -> XCrossDeviceError:
     if isinstance(exc, XCrossDeviceError):
         return exc
     name = type(exc).__name__
-    msg = str(exc) or name
+    msg = _device_error_message(exc)
     low = f"{name} {msg}".lower()
+    if "0xe8008021" in low or "maximum number of installed apps using a free developer profile" in low:
+        return XCrossDeviceError(
+            f"设备上的免费开发 App 名额已满: {msg}",
+            code=ExitCode.SIGNING_ERROR,
+            hint="先确认哪些旧测试 App 可以移除并备份需要的数据，释放一个名额后重试安装。换 Apple 账号不会增加设备名额。",
+        )
+    if "0xe8008026" in low or "profile needs network validation" in low or "requires network validation" in low:
+        return XCrossDeviceError(
+            f"应用需要完成开发者信任或联网验证: {msg}",
+            code=ExitCode.SIGNING_ERROR,
+            hint="让设备联网，在「设置 → 通用 → VPN 与设备管理 → 开发者 App」核对自己的开发者身份，信任或验证后再启动。",
+        )
+    if any(term in low for term in (
+        "devicelocked", "device is locked", "device is currently locked", "device has not been unlocked",
+        "locked device", "while locked", "screen locked", "passwordprotected", "设备已锁定", "设备处于锁定状态",
+    )):
+        return XCrossDeviceError(
+            f"设备处于锁定状态: {msg}",
+            code=ExitCode.PAIR_OR_DEVMODE_ERROR,
+            hint="请先在设备上解锁屏幕，并保持解锁后重试。",
+        )
+    if (
+        any(term in low for term in ("untrusted developer", "not been explicitly trusted", "未受信任的开发者", "未信任的开发者"))
+        or ("security" in low and ("fbsopenapplication" in low or "sbmainworkspace" in low))
+    ):
+        return XCrossDeviceError(
+            f"iOS 拒绝启动应用: {msg}",
+            code=ExitCode.SIGNING_ERROR,
+            hint="请检查应用签名、权限和开发者信任状态。若尚未信任，在设备联网后到「设置 → 通用 → VPN 与设备管理」核对并验证自己的开发者身份。",
+        )
     if "connectionrefused" in low or "usbmux" in low and ("27015" in low or "connect" in low or "winerror 10061" in low):
         return XCrossDeviceError(
             f"无法连接 usbmuxd (127.0.0.1:27015): {msg}",
@@ -42,7 +92,7 @@ def _map_exception(exc: Exception, fallback_code: int = ExitCode.GENERAL_ERROR) 
             code=ExitCode.NO_DEVICE,
             hint="请检查 USB 数据线连接并解锁 iPad/iPhone。",
         )
-    if "pairing" in low or "trust" in low or "passcode" in low or "developermode" in low or "passwordprotected" in low:
+    if "pairing" in low or "trust this computer" in low or "passcode" in low or "developermode" in low:
         return XCrossDeviceError(
             f"配对或开发者模式未就绪: {msg}",
             code=ExitCode.PAIR_OR_DEVMODE_ERROR,
@@ -68,6 +118,8 @@ async def open_lockdown(udid: str | None = None, autopair: bool = True):
 
     try:
         return await create_using_usbmux(serial=udid, autopair=autopair)
+    except XCrossDeviceError:
+        raise
     except Exception as exc:
         raise _map_exception(exc) from exc
 
@@ -91,31 +143,32 @@ async def developer_provider_context(udid: str | None = None, force_rsd: bool = 
     """
     from pymobiledevice3.remote.rsd_tunnel import PreferredRsdTunnel
 
-    lc = await open_lockdown(udid=udid, autopair=True)
-    ios_ver = Version(lc.product_version or "0.0")
-    actual_udid = lc.udid
+    async with contextlib.AsyncExitStack() as stack:
+        lc = await stack.enter_async_context(lockdown_context(udid=udid, autopair=True))
+        ios_ver = str(lc.product_version or "0.0")
+        provider = lc
+        meta = {"transport": "lockdown", "udid": lc.udid, "product_version": ios_ver}
+        if force_rsd or int(ios_ver.partition(".")[0]) >= 17:
+            await stack.aclose()
+            try:
+                tunnel = PreferredRsdTunnel(serial=meta["udid"], autopair=True)
+                provider = await stack.enter_async_context(tunnel)
+            except XCrossDeviceError:
+                raise
+            except Exception as exc:
+                raise _map_exception(exc, ExitCode.DDI_OR_TUNNEL_ERROR) from exc
+            meta.update(transport="rsd_userspace", rsd_address=getattr(provider.service, "address", None))
 
-    if not force_rsd and ios_ver < Version("17.0"):
+        # Only device service errors should be translated here. A caller failing
+        # inside the context (e.g. LLDB itself) is not a tunnel or pairing error.
         try:
-            yield lc, {"transport": "lockdown", "udid": actual_udid, "product_version": str(ios_ver)}
-        finally:
-            with contextlib.suppress(Exception):
-                await _maybe_await(lc.close())
-        return
-
-    with contextlib.suppress(Exception):
-        await _maybe_await(lc.close())
-
-    try:
-        async with PreferredRsdTunnel(serial=actual_udid, autopair=True) as rsd:
-            yield rsd, {
-                "transport": "rsd_userspace",
-                "udid": actual_udid,
-                "product_version": str(ios_ver),
-                "rsd_address": getattr(rsd.service, "address", None),
-            }
-    except Exception as exc:
-        raise _map_exception(exc, ExitCode.DDI_OR_TUNNEL_ERROR) from exc
+            yield provider, meta
+        except XCrossDeviceError:
+            raise
+        except Exception as exc:
+            if not type(exc).__module__.startswith("pymobiledevice3.") and not hasattr(getattr(exc, "error", None), "domain"):
+                raise
+            raise _map_exception(exc) from exc
 
 
 async def list_devices() -> list[dict[str, Any]]:
@@ -235,8 +288,6 @@ async def mount_ddi(udid: str | None = None, replace: bool = False) -> dict[str,
 
 
 async def prepare_device(udid: str | None = None, enable_dev_mode: bool = True, test_tunnel: bool = True) -> dict[str, Any]:
-    from pymobiledevice3.services.amfi import AmfiService
-
     steps: dict[str, Any] = {}
     async with lockdown_context(udid=udid, autopair=True) as lc:
         actual_udid = lc.udid
@@ -248,27 +299,30 @@ async def prepare_device(udid: str | None = None, enable_dev_mode: bool = True, 
         }
         steps["paired"] = True
 
-        # Developer Mode check / reveal / enable
-        dev_mode = False
+        # AMFI enable_developer_mode can reboot a phone. Only reveal the switch
+        # and let the user confirm the change on the device.
         try:
             dev_mode = bool(await lc.get_developer_mode_status())
-        except Exception:
+        except Exception as exc:
             dev_mode = False
+            steps["developer_mode_error"] = _map_exception(exc).message
         steps["developer_mode_before"] = dev_mode
-
-        if not dev_mode and enable_dev_mode:
-            try:
-                async with AmfiService(lc) as amfi:
-                    await _maybe_await(amfi.reveal_developer_mode_option_in_ui())
-                    try:
-                        await _maybe_await(amfi.enable_developer_mode())
-                        dev_mode = True
-                        steps["developer_mode_action"] = "enabled"
-                    except Exception as exc:
-                        steps["developer_mode_action"] = f"manual_required: {exc}"
-            except Exception as exc:
-                steps["developer_mode_action"] = f"amfi_error: {exc}"
         steps["developer_mode_enabled"] = dev_mode
+        if not dev_mode:
+            if enable_dev_mode and "developer_mode_error" not in steps:
+                from pymobiledevice3.services.amfi import AmfiService
+
+                try:
+                    await _maybe_await(AmfiService(lc).reveal_developer_mode_option_in_ui())
+                except Exception as exc:
+                    steps["developer_mode_error"] = _map_exception(exc).message
+            steps["developer_mode_action"] = "manual_required"
+            steps["hint"] = "请解锁设备，在「设置 → 隐私与安全性 → 开发者模式」中开启并按提示确认，随后重新运行 prepare。"
+            steps["ddi"] = {"status": "skipped"}
+            if test_tunnel:
+                steps["tunnel"] = {"ok": False, "status": "skipped"}
+            steps["ready"] = False
+            return steps
 
     # Mount DDI
     try:
@@ -291,14 +345,30 @@ async def prepare_device(udid: str | None = None, enable_dev_mode: bool = True, 
     return steps
 
 
-async def list_apps(udid: str | None = None, user_only: bool = True, filter_text: str | None = None) -> list[dict[str, Any]]:
+async def _read_apps(lc, user_only: bool, *, show_placeholders: bool = False) -> dict[str, dict[str, Any]]:
     from pymobiledevice3.services.installation_proxy import InstallationProxyService
 
-    app_type = "User" if user_only else "Any"
-    async with lockdown_context(udid=udid, autopair=True) as lc:
-        async with InstallationProxyService(lc) as svc:
-            raw = await _maybe_await(svc.get_apps(application_type=app_type))
+    async with InstallationProxyService(lc) as svc:
+        return await _maybe_await(svc.get_apps(
+            application_type="User" if user_only else "Any", show_placeholders=show_placeholders,
+        ))
 
+
+def _app_fields(bid: str, meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "bundle_id": bid,
+        "build": meta.get("CFBundleVersion"),
+        "path": meta.get("Path"),
+        "executable": meta.get("CFBundleExecutable"),
+        "is_placeholder": bool(meta.get("IsPlaceholder")),
+        "get_task_allow": (meta.get("Entitlements") or {}).get("get-task-allow"),
+        "profile_validated": meta.get("ProfileValidated"),
+    }
+
+
+async def list_apps(udid: str | None = None, user_only: bool = True, filter_text: str | None = None) -> list[dict[str, Any]]:
+    async with lockdown_context(udid=udid, autopair=True) as lc:
+        raw = await _read_apps(lc, user_only)
     items: list[dict[str, Any]] = []
     fl = (filter_text or "").lower()
     for bid, meta in sorted(raw.items()):
@@ -307,16 +377,116 @@ async def list_apps(udid: str | None = None, user_only: bool = True, filter_text
             continue
         items.append(
             {
-                "bundle_id": bid,
+                **_app_fields(bid, meta),
                 "name": name,
                 "version": meta.get("CFBundleShortVersionString"),
-                "build": meta.get("CFBundleVersion"),
                 "type": meta.get("ApplicationType"),
-                "path": meta.get("Path"),
                 "container": meta.get("Container"),
             }
         )
     return items
+
+
+def _matching_profile(
+    profiles: list[dict[str, Any]], udid: str, bundle_id: str, app_entitlements: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Describe the most relevant visible profile, not proof that the app is trusted."""
+    app_id = app_entitlements.get("application-identifier")
+    app_team = app_entitlements.get("com.apple.developer.team-identifier")
+    matched = []
+    now = datetime.datetime.now(datetime.timezone.utc)
+    target = udid.replace("-", "").upper()
+    for profile in profiles:
+        claims = profile.get("Entitlements") or {}
+        ident = claims.get("application-identifier") or ""
+        prefix, _, suffix = ident.partition(".")
+        if not prefix or not suffix or (app_id and not app_id.startswith(prefix + ".")):
+            continue
+        if app_team and profile.get("TeamIdentifier") and app_team not in profile["TeamIdentifier"]:
+            continue
+        exact = suffix == bundle_id
+        wildcard = suffix == "*" or (suffix.endswith(".*") and bundle_id.startswith(suffix[:-1]))
+        if not exact and not (app_id and wildcard):
+            continue
+
+        devices = profile.get("ProvisionedDevices")
+        covered = None
+        if profile.get("ProvisionsAllDevices"):
+            covered = True
+        elif devices is not None:
+            covered = any(s.replace("-", "").upper() == target for s in devices)
+        expiry = profile.get("ExpirationDate")
+        if isinstance(expiry, datetime.datetime):
+            expiry = expiry.astimezone(datetime.timezone.utc) if expiry.tzinfo else expiry.replace(tzinfo=datetime.timezone.utc)
+        else:
+            expiry = None
+        summary = {
+            "expiration_date": expiry.isoformat() if expiry else None,
+            "expired": expiry <= now if expiry else None,
+            "target_udid_matched": covered,
+            "get_task_allow": claims.get("get-task-allow"),
+        }
+        priority = (covered is True, summary["expired"] is False, exact, summary["expiration_date"] or "")
+        matched.append((priority, summary))
+    return max(matched, key=lambda item: item[0])[1] if matched else None
+
+
+async def app_debug_status(
+    bundle_id: str, udid: str | None = None, *, executable: str | None = None,
+    build: str | None = None, allow_suffix: bool = False,
+) -> dict[str, Any]:
+    """Find a unique installed user app. Team suffix matching must be requested explicitly."""
+    if not bundle_id:
+        raise XCrossDeviceError("请指定完整的 Bundle ID")
+    async with lockdown_context(udid=udid, autopair=True) as lc:
+        raw = await _read_apps(lc, user_only=True, show_placeholders=True)
+        matches = []
+        for bid, meta in raw.items():
+            if bid != bundle_id:
+                if not allow_suffix or not re.fullmatch(re.escape(bundle_id) + r"\.[a-zA-Z0-9]{10}", bid):
+                    continue
+                team = (meta.get("Entitlements") or {}).get("com.apple.developer.team-identifier")
+                if team and team.casefold() != bid.rsplit(".", 1)[1].casefold():
+                    continue
+            matches.append((bid, meta))
+        installed = [(bid, meta) for bid, meta in matches if not meta.get("IsPlaceholder")]
+        candidates = installed or matches
+        if len(candidates) > 1:
+            raise XCrossDeviceError(f"多个 App 匹配 {bundle_id}，请指定最终 Bundle ID 并关闭后缀匹配。")
+        if not candidates:
+            return {**_app_fields(bundle_id, {}), "installed": False, "profile": None}
+
+        bid, meta = candidates[0]
+        result = {**_app_fields(bid, meta), "installed": bool(installed), "profile": None}
+        entitlements = meta.get("Entitlements") or {}
+        app_id = entitlements.get("application-identifier")
+        if meta.get("CFBundleIdentifier", bid) != bid or (app_id and app_id.partition(".")[2] != bid):
+            raise XCrossDeviceError(f"设备返回的应用标识与 {bid} 不一致。", code=ExitCode.SIGNING_ERROR)
+        if installed:
+            if executable is not None and result["executable"] != executable:
+                raise XCrossDeviceError(f"{bid} 的可执行文件与预期不符，期望 {executable}，实际 {result['executable']}。")
+            if build is not None and (result["build"] is None or str(result["build"]) != str(build)):
+                raise XCrossDeviceError(f"{bid} 的构建号与预期不符，期望 {build}，实际 {result['build']}。")
+        try:
+            profiles = await _device_profiles(lc)
+        except Exception as exc:
+            # Some devices restrict misagent. InstallationProxy data is still useful.
+            result["profile_warning"] = f"设备描述文件不可用 ({type(exc).__name__})"
+        else:
+            result["profile"] = _matching_profile(profiles, lc.udid, bid, entitlements)
+        return result
+
+
+def checked_clean_target(package: Path, expected: str | None) -> tuple[str, str]:
+    from .debug_package import clean_install_identity
+
+    try:
+        target, exe = clean_install_identity(package)
+    except Exception as exc:
+        raise XCrossDeviceError(f"无法确认清装目标，未卸载任何应用: {exc}", code=ExitCode.SIGNING_ERROR) from exc
+    if expected is not None and expected != target:
+        raise XCrossDeviceError("清装包与目标 Bundle ID 不一致，未卸载任何应用。", code=ExitCode.SIGNING_ERROR)
+    return target, exe
 
 
 async def install_app(
@@ -324,6 +494,8 @@ async def install_app(
     udid: str | None = None,
     verify: bool = True,
     clean: bool = False,
+    *,
+    expected_bundle_id: str | None = None,
 ) -> dict[str, Any]:
     from pymobiledevice3.services.installation_proxy import InstallationProxyService
 
@@ -343,17 +515,38 @@ async def install_app(
                 )
 
         bundle_id = inspection["bundle_id"] if inspection else None
+        if clean:
+            target_id, _ = checked_clean_target(ipa_path, expected_bundle_id)
+            if inspection and target_id != bundle_id:
+                raise XCrossDeviceError("清装目标与预检的 Bundle ID 不一致，未卸载任何应用。", code=ExitCode.SIGNING_ERROR)
+            bundle_id = target_id
+        uninstalled = False
         progress_events: list[dict[str, Any]] = []
 
         def _handler(pct: Any, *rest: Any) -> None:
             progress_events.append({"percent": pct, "extra": [str(x) for x in rest] if rest else []})
 
         async with InstallationProxyService(lc) as svc:
-            if clean and bundle_id:
-                with contextlib.suppress(Exception):
-                    await _maybe_await(svc.uninstall(bundle_id))
             try:
-                await _maybe_await(svc.install_from_local(str(ipa_path), handler=_handler))
+                if ipa_path.suffix.lower() == ".ipa" and ipa_path.is_file():
+                    from .resource_sync import staged_ipa
+
+                    upload = staged_ipa(lc, ipa_path)
+                else:
+                    upload = contextlib.nullcontext(None)
+                async with upload as remote:
+                    if clean and bundle_id:
+                        # Wait for a successful upload before touching the existing sandbox.
+                        apps = await svc.get_apps(application_type="User", bundle_identifiers=[bundle_id])
+                        if bundle_id in apps:
+                            await _maybe_await(svc.uninstall(bundle_id))
+                            uninstalled = True
+                    if remote is not None:
+                        await svc.send_package("Install", {}, _handler, remote)
+                    else:
+                        await _maybe_await(svc.install_from_local(ipa_path, handler=_handler))
+            except XCrossDeviceError:
+                raise
             except Exception as exc:
                 raise _map_exception(exc, ExitCode.SIGNING_ERROR) from exc
 
@@ -361,7 +554,7 @@ async def install_app(
             "udid": actual_udid,
             "ipa": str(ipa_path),
             "bundle_id": bundle_id,
-            "clean_reinstall": clean,
+            "clean_reinstall": uninstalled,
             "inspection": inspection,
             "installed": True,
         }
@@ -376,22 +569,29 @@ async def uninstall_app(bundle_id: str, udid: str | None = None) -> dict[str, An
         return {"udid": lc.udid, "bundle_id": bundle_id, "uninstalled": True}
 
 
-async def list_profiles(udid: str | None = None) -> list[dict[str, Any]]:
+async def _device_profiles(lc) -> list[dict[str, Any]]:
     from pymobiledevice3.services.misagent import MisagentService
 
-    async with lockdown_context(udid=udid, autopair=True) as lc:
-        async with MisagentService(lc) as svc:
-            raw_profiles = await _maybe_await(svc.copy_all())
+    async with MisagentService(lc) as svc:
+        raw_profiles = await _maybe_await(svc.copy_all())
 
     out: list[dict[str, Any]] = []
     for prof in raw_profiles:
-        plist_data = getattr(prof, "plist", None)
+        plist_data = prof if isinstance(prof, dict) else getattr(prof, "plist", None)
         if plist_data is None and isinstance(prof, (bytes, bytearray)):
             plist_data = parse_mobileprovision_bytes(bytes(prof))
         elif plist_data is None and hasattr(prof, "buf"):
             plist_data = parse_mobileprovision_bytes(prof.buf)
-        if not isinstance(plist_data, dict):
-            continue
+        if isinstance(plist_data, dict):
+            out.append(plist_data)
+    return out
+
+
+async def list_profiles(udid: str | None = None) -> list[dict[str, Any]]:
+    async with lockdown_context(udid=udid, autopair=True) as lc:
+        profiles = await _device_profiles(lc)
+    out: list[dict[str, Any]] = []
+    for plist_data in profiles:
         exp = plist_data.get("ExpirationDate")
         out.append(
             {

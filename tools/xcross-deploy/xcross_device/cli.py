@@ -29,6 +29,7 @@ from .session import (
     launch_app,
     list_apps,
     list_devices,
+    list_processes,
     list_profiles,
     mount_ddi,
     prepare_device,
@@ -124,8 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("devices", help="List USB/network iOS devices")
     sub.add_parser("info", help="Detailed device profile, DDI and battery state")
 
-    p_prep = sub.add_parser("prepare", help="Pair, enable developer mode, mount DDI, verify RSD tunnel")
-    p_prep.add_argument("--no-dev-mode", action="store_true", help="Skip AMFI developer mode enable attempt")
+    p_prep = sub.add_parser("prepare", help="Pair, check Developer Mode, mount DDI and verify RSD")
+    p_prep.add_argument("--no-dev-mode", action="store_true", help="Do not request the Developer Mode switch in Settings")
     p_prep.add_argument("--no-tunnel-test", action="store_true", help="Skip RSD tunnel connectivity test")
 
     p_ddi = sub.add_parser("mount-ddi", help="Mount Developer Disk Image (auto Personalized DDI on iOS 17+)")
@@ -150,7 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst = sub.add_parser("install", help="Install/replace .ipa on device")
     p_inst.add_argument("ipa", type=Path)
     p_inst.add_argument("--no-verify", action="store_true", help="Skip static signing pre-flight check")
-    p_inst.add_argument("--clean", action="store_true", help="Uninstall existing bundle before installing")
+    clean_help = "Uninstall the target and delete its sandbox before installation, even with --no-verify"
+    p_inst.add_argument("--clean", action="store_true", help=clean_help)
 
     p_un = sub.add_parser("uninstall", help="Uninstall app by bundle ID")
     p_un.add_argument("bundle_id")
@@ -242,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lldb.add_argument("--binary", type=Path, default=None)
     p_lldb.add_argument("--break", dest="breakpoints", action="append", default=[])
     p_lldb.add_argument("--command", dest="commands", action="append", default=[])
-    p_lldb.add_argument("--timeout", type=float, default=30.0)
+    p_lldb.add_argument("--timeout", type=float, default=300.0)
     p_lldb.add_argument("--out", type=Path, default=None)
 
     p_red = sub.add_parser("redeploy", help="One-shot AI loop: install -> launch -> syslog/perf/screenshot/sandbox/crash bundle")
@@ -253,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_red.add_argument("--duration", type=float, default=8.0)
     p_red.add_argument("--screenshot-delay", type=float, default=3.0)
     p_red.add_argument("--max-dim", type=int, default=1280)
-    p_red.add_argument("--clean", action="store_true")
+    p_red.add_argument("--clean", action="store_true", help=clean_help)
     p_red.add_argument("--skip-install", action="store_true")
     p_red.add_argument("--no-verify", action="store_true")
     p_red.add_argument("--sandbox-path", default="/Documents")
@@ -333,7 +335,9 @@ async def _dispatch(args: argparse.Namespace) -> CommandResult:
             ok=data["ready"],
             command=cmd,
             data=data,
-            exit_code=ExitCode.OK if data["ready"] else ExitCode.DDI_OR_TUNNEL_ERROR,
+            exit_code=ExitCode.OK if data["ready"] else (
+                ExitCode.PAIR_OR_DEVMODE_ERROR if data.get("developer_mode_enabled") is False else ExitCode.DDI_OR_TUNNEL_ERROR
+            ),
         )
 
     if cmd == "mount-ddi":
@@ -471,7 +475,7 @@ async def _dispatch(args: argparse.Namespace) -> CommandResult:
             timeout_sec=args.timeout,
             out_path=args.out,
         )
-        return CommandResult(ok=data["returncode"] == 0, command=cmd, data=data)
+        return CommandResult(ok=data["returncode"] == 0, command=cmd, data=data, exit_code=data["returncode"])
 
     if cmd == "redeploy":
         data = await run_redeploy_bundle(

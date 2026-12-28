@@ -202,6 +202,82 @@ pub fn inspect_macho_file(path: &Path) -> Vec<MachoSliceInfo> {
     }
 }
 
+/// Resolve the uninstall target without reading the executable or signing data.
+/// An ambiguous or incomplete package must never select an app to remove.
+pub fn clean_install_identity(target: &Path) -> Result<(String, String), String> {
+    fn read_info(reader: impl Read) -> Result<plist::Dictionary, String> {
+        let mut bytes = Vec::new();
+        const MAX_INFO: u64 = 16 * 1024 * 1024;
+        reader.take(MAX_INFO + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_INFO {
+            return Err("Info.plist 过大，无法确定清装目标".into());
+        }
+        plist::from_bytes(&bytes).map_err(|e| e.to_string())
+    }
+
+    fn identity(reader: impl Read) -> Result<(String, String), String> {
+        let info = read_info(reader)?;
+        let id = info.get("CFBundleIdentifier").and_then(PlistValue::as_string).unwrap_or("");
+        if id.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            return Err("无法从 Info.plist 确定有效的 Bundle ID".into());
+        }
+        let exe = info.get("CFBundleExecutable").and_then(PlistValue::as_string).unwrap_or("");
+        if matches!(exe, "" | "." | "..") || exe.contains(['/', '\\', ':', '\0']) {
+            return Err("Info.plist 中的 CFBundleExecutable 无效".into());
+        }
+        Ok((id.to_owned(), exe.to_owned()))
+    }
+
+    // idevice uploads the supplied directory verbatim as a Developer package.
+    let extension = target.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    if target.is_dir() && extension.eq_ignore_ascii_case("app") {
+        let info = fs::File::open(target.join("Info.plist")).map_err(|e| e.to_string())?;
+        let (id, exe) = identity(info)?;
+        if !target.join(&exe).is_file() {
+            return Err("清装目录缺少主程序".into());
+        }
+        return Ok((id, exe));
+    }
+    if !target.is_file() || !extension.eq_ignore_ascii_case("ipa") {
+        return Err("清装需要 .ipa 文件或直接指定 .app 目录".into());
+    }
+
+    let file = fs::File::open(target).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let prefix = {
+        let mut apps = archive.file_names().filter_map(|name| {
+            let (app, _) = name.strip_prefix("Payload/")?.split_once('/')?;
+            (app.ends_with(".app") || app.ends_with(".bundle")).then_some(app)
+        });
+        let app = apps.next().ok_or("IPA 中缺少 Payload/*.app")?;
+        if !app.ends_with(".app") || apps.any(|other| other != app) {
+            return Err("IPA 中必须只有一个主 App 且不能混入运营商包".into());
+        }
+        format!("Payload/{app}/")
+    };
+    // idevice 0.1.69 reads the first three-component *Info.plist that supplies
+    // an ID. Do not remove an app if its choice could differ from ours.
+    let info = format!("{prefix}Info.plist");
+    let candidates: Vec<_> = archive.file_names()
+        .take_while(|name| *name != info)
+        .filter(|name| name.ends_with("Info.plist") && name.split('/').count() == 3)
+        .map(str::to_owned)
+        .collect();
+    for name in candidates {
+        let other = read_info(archive.by_name(&name).map_err(|e| e.to_string())?)?;
+        if other.contains_key("CFBundleIdentifier") {
+            return Err("IPA 中存在多个可能的 Bundle ID".into());
+        }
+    }
+    let (id, exe) = identity(archive.by_name(&info).map_err(|e| e.to_string())?)?;
+    if !archive.by_name(&format!("{prefix}{exe}")).is_ok_and(|f| f.is_file()) {
+        return Err("IPA 缺少主程序".into());
+    }
+    Ok((id, exe))
+}
+
 pub fn inspect_ipa_or_app(target: &Path, target_udid: Option<&str>) -> Result<IpaInspection, String> {
     if !target.exists() {
         return Err(format!("安装包不存在: {}", target.display()));

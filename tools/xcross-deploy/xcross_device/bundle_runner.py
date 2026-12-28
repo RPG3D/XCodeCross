@@ -15,6 +15,7 @@ from .errors import ExitCode, XCrossDeviceError
 from .ipa_inspect import inspect_ipa_or_app
 from .session import (
     capture_screenshot,
+    checked_clean_target,
     collect_syslog,
     crash_list,
     crash_pull,
@@ -54,9 +55,11 @@ async def run_redeploy_bundle(
     t0 = time.monotonic()
 
     # Determine bundle_id & executable name from IPA if provided
-    ipa_info: dict[str, Any] | None = None
     exe_name: str | None = None
-    if ipa_path:
+    if ipa_path and clean and not skip_install:
+        # Bind the kill and uninstall operations to the same app before either can run.
+        bundle_id, exe_name = checked_clean_target(ipa_path, bundle_id)
+    elif ipa_path:
         ipa_info = inspect_ipa_or_app(ipa_path)
         if not bundle_id:
             bundle_id = ipa_info.get("bundle_id")
@@ -86,7 +89,9 @@ async def run_redeploy_bundle(
     # 3. Install / replace IPA
     install_res: dict[str, Any] | None = None
     if ipa_path and not skip_install:
-        install_res = await install_app(ipa_path, udid=actual_udid, verify=verify, clean=clean)
+        install_res = await install_app(
+            ipa_path, udid=actual_udid, verify=verify, clean=clean, expected_bundle_id=bundle_id,
+        )
 
     # 4. Snapshot crash baseline before launch
     crashes_before: set[str] = set()

@@ -11,8 +11,6 @@ BuildPlan IR JSON document.
 from __future__ import annotations
 
 import json
-import os
-import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -25,10 +23,10 @@ for _p in (str(_TOOLS_DIR), str(_PROJ_DIR), str(_PACK_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from openstep_plist import load_plist
-from xcconfig import BuildSettingsResolver, SettingEntry, entries_from_pbx_dict, parse_xcconfig_file
-from xcross_core.profile import XcodeProfile, load_profile, normalize_platform_key
-from xcross_pack import resolve_xcframework_slice
+from openstep_plist import load_plist  # noqa: E402
+from xcconfig import BuildSettingsResolver, SettingEntry, entries_from_pbx_dict, parse_xcconfig_file  # noqa: E402
+from xcross_core.profile import XcodeProfile, load_profile, normalize_platform_key  # noqa: E402
+from xcross_pack import resolve_xcframework_slice  # noqa: E402
 
 COMPILABLE_EXTS = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".s", ".S"}
 HEADER_EXTS = {".h", ".hh", ".hpp", ".hxx", ".inl", ".pch"}
@@ -533,7 +531,6 @@ class PbxProjectGraph:
                         system_frameworks.append(fw_dir.stem)
                     return
 
-                name = path.name
                 suf = path.suffix.lower()
                 if suf == ".xcframework" and path.exists():
                     xcframeworks.append(str(path))
@@ -740,6 +737,7 @@ class PbxProjectGraph:
                 "c_std": bs.get("GCC_C_LANGUAGE_STANDARD", "gnu11"),
                 "cxx_std": bs.get("CLANG_CXX_LANGUAGE_STANDARD", "gnu++20"),
                 "enable_arc": bs.as_bool("CLANG_ENABLE_OBJC_ARC", True),
+                "debug_info": bs.as_bool("GCC_GENERATE_DEBUGGING_SYMBOLS", configuration.lower() == "debug"),
                 "opt_level": bs.get("GCC_OPTIMIZATION_LEVEL", "0" if configuration.lower() == "debug" else "2"),
                 "other_cflags": bs.as_list("OTHER_CFLAGS"),
                 "other_cxxflags": bs.as_list("OTHER_CPLUSPLUSFLAGS"),
@@ -767,6 +765,7 @@ class PbxProjectGraph:
             "platform": platform_key,
             "profile": {
                 "name": profile.name,
+                "ref": str(profile.source) if profile.source else profile.name,
                 "xcode_version": profile.xcode_version,
                 "xcode_build": profile.xcode_build,
                 "sdk_path": str(sdk_meta.path),

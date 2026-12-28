@@ -34,6 +34,8 @@ def _reexec_venv_if_available() -> None:
 
 if __name__ == "__main__":
     _reexec_venv_if_available()
+    if sys.argv[1:2] == ["debug"]:
+        from xcross_device.debug_cli import main
+        raise SystemExit(main(sys.argv[2:]))
     from xcross_device.cli import main
-
     raise SystemExit(main())
