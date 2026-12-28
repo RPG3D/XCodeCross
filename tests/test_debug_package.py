@@ -19,7 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/xcross-deploy"))
 
 from xcross_device.debug_package import extract_debug_files, stage_ipa, validate_symbols
-from xcross_device.ipa_inspect import inspect_ipa_or_app, inspect_macho_bytes, inspect_macho_stream
+from xcross_device.ipa_inspect import _entitlements_flag, inspect_ipa_or_app, inspect_macho_bytes, inspect_macho_stream
 
 APP = "Payload/Sample.app/"
 FW = APP + "Frameworks/Helper.framework/"
@@ -28,13 +28,12 @@ OLD = uuid.UUID("01234567-89AB-CDEF-0123-456789ABCDEF")
 NEW = uuid.UUID("ABBACAFE-0000-4000-8888-0123456789AB")
 
 
-def signed_claim(allow):
-    xml = plistlib.dumps({"get-task-allow": allow})
+def entitlement_blob(xml):
     blob = struct.pack(">II", 0xFADE7171, 8 + len(xml)) + xml
     return struct.pack(">IIIII", 0xFADE0CC0, 20 + len(blob), 1, 5, 20) + blob
 
 
-def image(uid=OLD, kind=2, platform=2, cpu=0x100000C, deps=(), debug=None, dwarf=None, rpaths=()):
+def image(uid=OLD, kind=2, platform=2, cpu=0x100000C, deps=(), debug=None, dwarf=None, rpaths=(), sig=b""):
     commands = [struct.pack("<II16s", 0x1B, 24, uid.bytes)]
     commands += [struct.pack("<II16sQ40x", 0x19, 72, b"__TEXT", 0x100000000)]
     if platform:
@@ -61,9 +60,9 @@ def image(uid=OLD, kind=2, platform=2, cpu=0x100000C, deps=(), debug=None, dwarf
             struct.pack("<II16sQQQQiiII", 0x19, step, b"__DWARF", 0, len(body), start, len(body), 7, 3, len(dwarf), 0)
             + sections
         )
-    sig = b""
     if debug is not None:
-        sig = signed_claim(debug)
+        sig = entitlement_blob(plistlib.dumps({"get-task-allow": debug}))
+    if sig:
         start = 32 + sum(map(len, commands)) + 16 + len(body)
         commands += [struct.pack("<IIII", 0x1D, 16, start, len(sig))]
     return (
@@ -171,6 +170,62 @@ class ImageTests(unittest.TestCase):
         for data in (bad_table, bad_size, bad_fat):
             with self.assertRaises(ValueError):
                 inspect_macho_bytes(bytes(data))
+
+    def test_malformed_entitlements_leave_permissions_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Sample.ipa"
+            for xml in (
+                b"not a plist", b"<plist><dict>", plistlib.dumps(["get-task-allow"]),
+                b"<plist><date>invalid</date></plist>", b"<plist><key>unexpected</key></plist>",
+            ):
+                with self.subTest(xml=xml):
+                    write_ipa(path, exe=image(sig=entitlement_blob(xml)))
+                    result = inspect_ipa_or_app(path, "AA-BB")
+                    self.assertTrue(result["profile"]["get_task_allow"])
+                    self.assertIsNone(result["binary_get_task_allow"])
+                    self.assertFalse(result["debuggable"])
+                    self.assertTrue(any("get-task-allow" in warning for warning in result["warnings"]))
+
+    def test_short_signature_reads_are_not_valid_claims(self):
+        sig = entitlement_blob(plistlib.dumps({"get-task-allow": True}))
+        for end in (10, 16, 25, len(sig) - 1):
+            with self.subTest(end=end):
+                self.assertIsNone(_entitlements_flag(io.BytesIO(sig[:end]), 0, len(sig)))
+        with self.assertRaisesRegex(ValueError, "signature range"):
+            truncated = image(sig=sig)[:-1]
+            inspect_macho_stream(io.BytesIO(truncated), len(truncated), signatures=True)
+        stream = io.BytesIO(sig)
+        with patch.object(stream, "read", side_effect=OSError("disk failure")), self.assertRaisesRegex(OSError, "disk"):
+            _entitlements_flag(stream, 0, len(sig))
+
+    def test_ambiguous_or_oversized_slots_are_rejected_before_payload_read(self):
+        claim = entitlement_blob(plistlib.dumps({"get-task-allow": True}))[20:]
+        duplicate = struct.pack(">7I", 0xFADE0CC0, 28 + len(claim), 2, 5, 28, 5, 28) + claim
+        self.assertIsNone(_entitlements_flag(io.BytesIO(duplicate), 0, len(duplicate)))
+        size = 64 * 1024**2
+        data = struct.pack(">7I", 0xFADE0CC0, 20 + size, 1, 5, 20, 0xFADE7171, size)
+        stream = io.BytesIO(data)
+        with patch.object(stream, "read", wraps=stream.read) as reads:
+            self.assertIsNone(_entitlements_flag(stream, 0, 20 + size))
+            self.assertLessEqual(sum(c.args[0] for c in reads.call_args_list), len(data))
+
+    def test_deflated_universal_image_reads_slices_once_in_file_order(self):
+        first, second = image(OLD, debug=True), image(NEW, cpu=7, debug=False)
+        pos = 1024 * 1024
+        # The architecture table need not follow the physical order of its slices.
+        header = struct.pack(">II", 0xCAFEBABE, 2)
+        header += struct.pack(">IIIII", 7, 0, 2 * pos, len(second), 12)
+        header += struct.pack(">IIIII", 0x100000C, 0, pos, len(first), 12)
+        raw = header.ljust(pos, b"\0") + first.ljust(pos, b"\0") + second
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Sample", raw)
+        with zipfile.ZipFile(archive) as z, z.open("Sample") as stream:
+            with patch.object(archive, "read", wraps=archive.read) as reads:
+                slices = inspect_macho_stream(stream, len(raw), signatures=True)
+            self.assertEqual([s["uuid"] for s in slices], [str(NEW).upper(), str(OLD).upper()])
+            self.assertEqual([s["get_task_allow"] for s in slices], [False, True])
+            self.assertLessEqual(sum(c.args[0] for c in reads.call_args_list), z.getinfo("Sample").compress_size)
 
     def test_permissions_are_independent(self):
         with tempfile.TemporaryDirectory() as tmp:

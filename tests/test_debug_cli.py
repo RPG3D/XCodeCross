@@ -78,6 +78,19 @@ class DebugCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.opts({}, *args)
 
+    def test_literal_placeholders_in_all_argument_lists(self):
+        words = ["{{root}}", "value={{ipa}}", "{{unknown}}", "--to={ipa}", '{"a":{"b":"{{project}}"}}']
+        expected = ["{root}", "value={ipa}", "{unknown}", "--to=" + str(self.home / "a.ipa"),
+                    '{"a":{"b":"{project}"}}']
+        for name in ("fetch_command", "build_command", "build_args", "launch_args"):
+            with self.subTest(name=name):
+                config = self.opts({"ipa": "a.ipa", name: words}, "plan")
+                self.assertEqual(config[name], expected)
+
+    def test_literal_path_token_does_not_expand_known_values(self):
+        config = self.opts({"ipa": "input.ipa", "launch_args": ["{{ipa}}:{ipa}"]}, "plan")
+        self.assertEqual(config["launch_args"], ["{ipa}:" + str(self.home / "input.ipa")])
+
     def test_fetch_is_explicit_and_respects_argv(self):
         path = "pkg 空 格 & shell.ipa"
         self.opts({
@@ -181,6 +194,70 @@ class DebugCommands(unittest.TestCase):
         launch.assert_called_once_with([str(exe), str(ipa)], cwd=self.home)
         self.assertEqual(result["data"]["state"], "waiting_for_user")
 
+    def test_sideloadly_cli_package_precedes_old_or_missing_config_output(self):
+        exe = self.home / "Tool.exe"
+        cli_ipa = self.home / "chosen.ipa"
+        output = self.home / "older.ipa"
+        exe.touch()
+        cli_ipa.touch()
+        self.opts({"sideloadly": exe.name, "output": output.name, "ipa": "original.ipa"}, "plan")
+        with patch.object(subprocess, "Popen") as launch:
+            for present in (False, True):
+                if present:
+                    output.touch()
+                result = self.command("sideloadly", "--config", str(self.config), "--ipa", str(cli_ipa))
+                self.assertTrue(result["ok"], result)
+                launch.assert_called_with([str(exe), str(cli_ipa)], cwd=exe.parent)
+            for flags in ([], ["--ipa", str(cli_ipa), "--output", str(output)]):
+                self.command("sideloadly", "--config", str(self.config), *flags)
+                launch.assert_called_with([str(exe), str(output)], cwd=exe.parent)
+
+    def test_install_explicit_ipa_and_missing_or_present_version(self):
+        self.opts({"signed_ipa": "old.ipa", "ipa": "original.ipa"}, "plan")
+        app = {"bundle_id": "org.example.app", "executable": "App", "debuggable": True,
+               "installed": True, "path": "/App.app", "build": ""}
+        with (
+            patch.object(debug_cli, "select_usb", return_value="device"),
+            patch.object(debug_cli, "inspect_ipa_or_app", return_value=app) as inspect,
+            patch.object(debug_cli, "install_app") as install,
+            patch.object(debug_cli, "app_debug_status", return_value=app) as status,
+        ):
+            for extra, expected in (
+                (["--ipa", "new.ipa"], Path.cwd() / "new.ipa"),
+                ([], self.home / "old.ipa"),
+                (["--ipa", "new.ipa", "--signed-ipa", "signed.ipa"], Path.cwd() / "signed.ipa"),
+            ):
+                result = self.command("install", "--config", str(self.config), *extra)
+                self.assertTrue(result["ok"], result)
+                inspect.assert_called_with(expected, target_udid="device")
+                install.assert_awaited_with(expected, udid="device", verify=False, clean=False)
+                status.assert_awaited_with("org.example.app", "device", executable="App", build=None)
+            app["build"] = "19"
+            self.command("install", "--ipa", "new.ipa")
+            status.assert_awaited_with("org.example.app", "device", executable="App", build="19")
+
+    def test_install_only_matches_uuid_of_arm64_device_executable(self):
+        image = {"uuid": "ID", "platform": "iphoneos", "filetype": 2, "arch": "arm64", "encrypted": False}
+        info = {"bundle_id": "org.example.app", "debuggable": True, "executable": "App", "build": "42",
+                "macho": [], "installed": True, "path": "/App.app"}
+        with (
+            patch.object(debug_cli, "select_usb", return_value="device"),
+            patch.object(debug_cli, "inspect_ipa_or_app", return_value=info),
+            patch.object(debug_cli, "validate_symbols", return_value={"uuid": "ID"}),
+            patch.object(debug_cli, "install_app") as install,
+            patch.object(debug_cli, "app_debug_status", return_value=info),
+        ):
+            for wrong in ({"arch": "x86_64"}, {"filetype": 6}, {"platform": "iphonesimulator"}):
+                with self.subTest(wrong=wrong):
+                    info["macho"] = [{**image, "uuid": "OTHER"}, {**image, **wrong}]
+                    result = self.command("install", "--ipa", "game.ipa", "--binary", "Game")
+                    self.assertFalse(result["ok"])
+                    self.assertIn("UUID", result["error"])
+                    install.assert_not_awaited()
+            info["macho"] = [{**image, "arch": "x86_64", "uuid": "OTHER"}, image]
+            self.assertTrue(self.command("install", "--ipa", "game.ipa", "--binary", "Game")["ok"])
+            install.assert_awaited_once()
+
     def test_signing_failure_does_not_echo_credentials(self):
         log = io.StringIO()
         value = "unit-test-only"
@@ -232,6 +309,7 @@ class DebugCommands(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["command"], "debug plan")
 
     def test_older_dsymutil_only_retries_for_specific_linker_error(self):
+        (self.home / "tool").touch()
         def invoke(text):
             result = subprocess.CompletedProcess([], 1, text)
             with (
@@ -247,6 +325,17 @@ class DebugCommands(unittest.TestCase):
         self.assertIn("llvm", calls[1].args[0])
         self.assertIn("--verify-dwarf=output", calls[1].args[0])
         self.assertEqual(len(invoke("DWARF verification failed")), 1)
+
+    def test_dsymutil_missing_path_and_dangling_destination_are_diagnosed_before_launch(self):
+        tool = self.home / "not-here.exe"
+        with patch.object(debug_build, "validate_symbols"), patch.object(subprocess, "check_output") as start:
+            result = self.command("symbols", "--binary", "App", "--dsymutil", str(tool))
+            self.assertFalse(result["ok"])
+            self.assertIn(str(tool), result["error"])
+            tool.touch()
+            with patch.object(Path, "is_symlink", return_value=True), self.assertRaises(FileExistsError):
+                debug_build.make_symbols(self.home / "App", self.home / "dangling.dSYM", tool)
+            start.assert_not_called()
 
 
 if __name__ == "__main__":

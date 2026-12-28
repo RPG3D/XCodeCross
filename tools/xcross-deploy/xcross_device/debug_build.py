@@ -39,9 +39,11 @@ def _find_dsymutil() -> Path:
 
 def make_symbols(binary: Path, output: Path, tool: Path | None = None) -> dict[str, Any]:
     validate_symbols(binary)
-    if output.exists():
+    if output.exists() or output.is_symlink():
         raise FileExistsError(f"已有符号文件，请直接使用或指定新路径: {output}")
     utility = tool or _find_dsymutil()
+    if not utility.is_file():
+        raise FileNotFoundError(f"找不到 dsymutil 可执行文件: {utility}")
     help_text = subprocess.check_output([str(utility), "--help"], text=True, errors="replace", timeout=15)
     verify = "--verify-dwarf=output" if "--verify-dwarf" in help_text else "--verify"
     linker = ["--linker", "parallel"] if "--linker" in help_text else []

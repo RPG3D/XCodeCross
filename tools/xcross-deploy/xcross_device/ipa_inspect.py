@@ -10,6 +10,7 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import IO, Any
+from xml.parsers.expat import ExpatError
 
 MH_MAGIC_64 = 0xFEEDFACF
 MH_CIGAM_64 = 0xCFFAEDFE
@@ -46,17 +47,36 @@ def _entitlements_flag(stream: IO[bytes], offset: int, size: int) -> bool | None
     if size < 12:
         return None
     stream.seek(offset)
-    magic, length, count = struct.unpack(">III", stream.read(12))
+    header = stream.read(12)
+    if len(header) != 12:
+        return None
+    magic, length, count = struct.unpack(">III", header)
     if magic != 0xFADE0CC0 or not 12 + count * 8 <= length <= size or count > 1024:
         return None
-    for slot, pos in struct.iter_unpack(">II", stream.read(count * 8)):
-        if slot == 5 and 12 + count * 8 <= pos <= length - 8:
-            stream.seek(offset + pos)
-            tag, n = struct.unpack(">II", stream.read(8))
-            if tag == 0xFADE7171 and 8 < n <= min(length - pos, _MAX_METADATA):
-                claims = plistlib.loads(stream.read(n - 8))
-                return claims.get("get-task-allow") is True
-    return None
+    table = stream.read(count * 8)
+    if len(table) != count * 8:
+        return None
+    slots = [pos for slot, pos in struct.iter_unpack(">II", table) if slot == 5]
+    if len(slots) != 1 or not 12 + len(table) <= slots[0] <= length - 8:
+        return None
+    stream.seek(offset + slots[0])
+    blob = stream.read(8)
+    if len(blob) != 8:
+        return None
+    tag, n = struct.unpack(">II", blob)
+    if tag != 0xFADE7171 or not 8 < n <= min(length - slots[0], _MAX_METADATA):
+        return None
+    xml = stream.read(n - 8)
+    if len(xml) != n - 8:
+        return None
+    # Isolate malformed plist data, not I/O failures from the executable or ZIP.
+    try:
+        claims = plistlib.loads(xml, fmt=plistlib.FMT_XML)
+    except (ExpatError, ValueError, LookupError, AttributeError, TypeError, OverflowError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    return claims.get("get-task-allow") is True
 
 
 def _parse_slice(stream: IO[bytes], offset: int, size: int, signatures: bool) -> dict[str, Any] | None:
@@ -151,12 +171,13 @@ def inspect_macho_stream(stream: IO[bytes], size: int, *, signatures: bool = Fal
             if offset < 8 + arch.size * count or offset + length > size:
                 raise ValueError("Invalid universal Mach-O slice")
             spans.append((offset, length))
-    result = []
-    for offset, length in spans:
-        image = _parse_slice(stream, offset, length, signatures)
-        if image:
-            result.append(image)
-    return result
+    # A backward seek on a Deflate member may inflate the entire prefix again.
+    # Read slices in physical order but preserve the architecture table's order.
+    images = {
+        (offset, length): _parse_slice(stream, offset, length, signatures)
+        for offset, length in sorted(set(spans))
+    }
+    return [image for span in spans if (image := images[span]) is not None]
 
 
 def inspect_macho_bytes(data: bytes) -> list[dict[str, Any]]:

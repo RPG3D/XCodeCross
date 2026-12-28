@@ -28,7 +28,7 @@ MH_DYLIB = 6
 MH_DSYM = 10
 
 
-def _device_image(images: list[dict[str, Any]], label: str, kind: int = MH_EXECUTE) -> dict[str, Any]:
+def device_image(images: list[dict[str, Any]], label: str, kind: int = MH_EXECUTE) -> dict[str, Any]:
     device = [
         image
         for image in images
@@ -74,7 +74,7 @@ def _symbols(image: dict[str, Any], dsym: Path | None) -> dict[str, Any]:
 
 def validate_symbols(binary: Path, dsym: Path | None = None) -> dict[str, Any]:
     """Match a local executable to a dSYM bundle or raw DWARF image by UUID."""
-    return _symbols(_device_image(inspect_macho_file(binary), str(binary)), dsym)
+    return _symbols(device_image(inspect_macho_file(binary), str(binary)), dsym)
 
 
 def _unsafe_component(name: str) -> bool:
@@ -139,7 +139,7 @@ def _archived_image(archive: zipfile.ZipFile, name: str, kind: int = MH_EXECUTE)
     except KeyError as exc:
         raise ValueError(f"Missing Mach-O image: {name}") from exc
     with archive.open(member) as stream:
-        return _device_image(inspect_macho_stream(stream, member.file_size), name, kind)
+        return device_image(inspect_macho_stream(stream, member.file_size), name, kind)
 
 
 def read_ipa_main(src: zipfile.ZipFile) -> tuple[str, dict[str, Any], str, bytes]:
@@ -150,6 +150,33 @@ def read_ipa_main(src: zipfile.ZipFile) -> tuple[str, dict[str, Any], str, bytes
     if not isinstance(info.get("CFBundleIdentifier"), str) or not info["CFBundleIdentifier"]:
         raise ValueError("Missing CFBundleIdentifier in source IPA")
     return prefix, info, executable, plist
+
+
+def clean_install_identity(package: Path) -> tuple[str, str]:
+    """Identify a removable target without reading signing data or inflating the executable."""
+    if package.is_file() and package.suffix.lower() == ".ipa":
+        with zipfile.ZipFile(package) as archive:
+            _, info, executable, _ = read_ipa_main(archive)
+            if any(re.match(r"Payload/[^/]+\.bundle/", name) for name in archive.namelist()):
+                raise ValueError("Ambiguous IPA with a top-level carrier bundle")
+    elif package.is_dir() and package.suffix.lower() == ".app":
+        with (package / "Info.plist").open("rb") as stream:
+            info = plistlib.loads(read_metadata(stream))
+        if not isinstance(info, dict):
+            raise ValueError("Expected a dictionary in Info.plist")
+        executable = info.get("CFBundleExecutable", "")
+        validate_executable_name(executable)
+        if not (package / executable).is_file():
+            raise ValueError("Missing main executable in .app")
+    else:
+        raise ValueError("Clean install requires an IPA or .app directory")
+    return _validated_bundle_id(info.get("CFBundleIdentifier")), executable
+
+
+def _validated_bundle_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", value):
+        raise ValueError("Invalid bundle ID")
+    return value
 
 
 def extract_debug_files(
@@ -316,16 +343,14 @@ def stage_ipa(
         prefix, info, executable, plist = read_ipa_main(src)
         changing_id = bundle_id is not None and bundle_id != info["CFBundleIdentifier"]
         if changing_id:
-            if not bundle_id or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", bundle_id):
-                raise ValueError("Invalid bundle ID")
-            info["CFBundleIdentifier"] = bundle_id
+            info["CFBundleIdentifier"] = _validated_bundle_id(bundle_id)
             fmt = plistlib.FMT_BINARY if plist.startswith(b"bplist") else plistlib.FMT_XML
             plist = plistlib.dumps(info, fmt=fmt, sort_keys=False)
 
         main = prefix + executable
         image = _archived_image(src, main)
         if binary is not None:
-            image = _device_image(inspect_macho_file(binary), str(binary))
+            image = device_image(inspect_macho_file(binary), str(binary))
         symbols = _symbols(image, dsym)
         code, count = _nested_code(src, prefix, changing_id)
         _check_dependencies(src, image, code, prefix)

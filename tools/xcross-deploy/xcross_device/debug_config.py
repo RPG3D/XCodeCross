@@ -49,6 +49,8 @@ TEXT = {
     "expect_function": "验证命中函数名包含这个字符串",
 }
 ARRAYS = ("fetch_command", "build_command", "build_args", "launch_args")
+# Escape the complete named token, leaving unrelated braces (e.g. nested JSON) alone.
+_PATH_TOKEN = re.compile(r"\{\{([a-z_]+)\}\}|\{([a-z_]+)\}")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -152,11 +154,16 @@ def load_config(args: argparse.Namespace) -> dict[str, Any]:
         values = config[key]
         if not isinstance(values, list) or (not values and key.endswith("_command")):
             raise ValueError(f"{key} 需要独立的 argv 参数数组")
-        def substitute(m: re.Match) -> str:
-            if m[1] not in paths:
-                raise ValueError(f"{key} 引用了未配置的路径 {m[0]}")
-            return paths[m[1]]
-        config[key] = [re.sub(r"\{([a-z_]+)\}", substitute, _string(arg, key)) for arg in values]
+
+        def substitute(m: re.Match[str]) -> str:
+            literal, name = m.groups()
+            if literal is not None:
+                return "{" + literal + "}"
+            if name not in paths:
+                raise ValueError(f"{key} 引用了未配置的路径 {m[0]}，如需原文请写成 {{{m[0]}}}。")
+            return paths[name]
+
+        config[key] = [_PATH_TOKEN.sub(substitute, _string(arg, key)) for arg in values]
     if config.get("build_command") and config.get("build_args"):
         raise ValueError("自定义 build_command 已包含完整参数，不要同时提供 build_args。")
     return config

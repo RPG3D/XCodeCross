@@ -10,7 +10,7 @@ from typing import Any
 
 from .debug_build import make_symbols, run_step
 from .debug_config import PATHS, load_config, parser
-from .debug_package import stage_ipa, validate_symbols
+from .debug_package import device_image, stage_ipa, validate_symbols
 from .errors import CommandResult, ExitCode, XCrossDeviceError, emit_error, emit_json
 from .ipa_inspect import inspect_ipa_or_app
 from .lldb_bridge import executable_path, live_session, select_usb
@@ -36,8 +36,16 @@ def _llvm_tool(c: dict[str, Any], tool: str) -> Path | None:
     return None
 
 
-def _input_ipa(c: dict[str, Any]) -> Path:
-    return c.get("ipa") or c.get("build_ipa") or _required(c, "ipa")
+def _input_ipa(args: argparse.Namespace, c: dict[str, Any]) -> Path:
+    """Prefer explicit options, then use the same order within JSON defaults."""
+    keys = {
+        "sideloadly": ("output", "ipa", "build_ipa"),
+        "install": ("signed_ipa", "ipa"),
+    }.get(args.action, ("ipa", "build_ipa"))
+    for key in keys:
+        if getattr(args, key) is not None:
+            return c[key]
+    return _required(c, next((key for key in keys if key in c), "ipa"))
 
 
 def _target(c: dict[str, Any], action: str) -> tuple[DebugTarget, str]:
@@ -141,24 +149,24 @@ async def dispatch(args: argparse.Namespace, c: dict[str, Any]) -> dict[str, Any
         from .debug_package import extract_debug_files
 
         return extract_debug_files(
-            _input_ipa(c), None if args.frameworks_only else c.get("binary"),
+            _input_ipa(args, c), None if args.frameworks_only else c.get("binary"),
             c.get("frameworks"), c.get("dsym"),
         )
     if action == "stage":
         return stage_ipa(
-            _input_ipa(c), _required(c, "output"), binary=c.get("binary"),
+            _input_ipa(args, c), _required(c, "output"), binary=c.get("binary"),
             dsym=c.get("dsym"), bundle_id=c.get("bundle_id"),
         )
     if action == "sideloadly":
         exe = _required(c, "sideloadly")
-        ipa = c.get("output") or _input_ipa(c)
+        ipa = _input_ipa(args, c)
         if not exe.is_file() or not ipa.is_file() or ipa.suffix.lower() != ".ipa":
             raise FileNotFoundError("请检查 sideloadly 可执行文件和待签 IPA 路径。")
         # Interactive handoff only. Never inspect credentials, claim installation or press Retry.
         subprocess.Popen([str(exe), str(ipa)], cwd=exe.parent)
         return {"state": "waiting_for_user", "ipa": str(ipa), "next": "在 Sideloadly 完成签装后运行 status。"}
     if action == "install":
-        ipa = c.get("signed_ipa") or _required(c, "ipa")
+        ipa = _input_ipa(args, c)
         udid = await select_usb(c.get("udid"))
         info = inspect_ipa_or_app(ipa, target_udid=udid)
         if not info.get("debuggable"):
@@ -174,10 +182,12 @@ async def dispatch(args: argparse.Namespace, c: dict[str, Any]) -> dict[str, Any
                 raise ValueError(f"安装包与配置的 {key} 不符，已取消安装。")
         if c.get("binary"):
             uid = validate_symbols(c["binary"], c.get("dsym"))["uuid"]
-            if not any(sl.get("uuid") == uid and sl["platform"] == "iphoneos" for sl in info["macho"]):
+            if device_image(info["macho"], str(ipa))["uuid"] != uid:
                 raise ValueError("签名 IPA 主程序与本地 binary 的 UUID 不一致。")
         await install_app(ipa, udid=udid, verify=False, clean=False)
-        installed = await app_debug_status(info["bundle_id"], udid, executable=info["executable"], build=info["build"])
+        installed = await app_debug_status(
+            info["bundle_id"], udid, executable=info["executable"], build=info.get("build") or None,
+        )
         executable_path(installed)
         return installed
     if action == "status":
