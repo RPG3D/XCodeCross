@@ -12,6 +12,8 @@ description: >-
 
 # XCodeCross 打包封装指南 (`xcodecross-pack`)
 
+已有 IPA 需要替换调试主程序时优先使用 `debug stage`，保留原包。只想取得 LLDB 输入时使用 `debug extract`。参见[已有包工作流](../../../docs/windows-ios-debug.md#已有-ipa-或-ci-产物)，不要把 `stage` 产物当作已签安装包。
+
 > **统一入口**：`D:\XCodeCross\bin\xcross.cmd pack <app|dmg|icns|ipa>`。
 > 所有 `DTXcode` / `DTXcodeBuild` / `DTSDKName` / `DTSDKBuild` / `DTPlatformVersion` 均自动从当前激活的 `profiles/xcode-<ver>/profile.json` 注入，零硬编码。
 

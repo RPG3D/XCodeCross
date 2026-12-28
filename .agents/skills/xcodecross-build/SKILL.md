@@ -12,6 +12,8 @@ description: >-
 
 # XCodeCross 编译构建指南 (`xcodecross-build`)
 
+若目标是 Windows 本机调试 iPhone，先核对项目、引擎、包体、二进制与 dSYM 的独立来源。已有匹配产物可跳过编译。首次编译使用 `scripts/build-driver.ps1`，再按[原生或 UE 示例](../../../docs/windows-ios-debug.md)运行 `debug build` 和 `debug symbols`。确认 UBT 已支持本机 iOS 工具链，不要自动修改用户引擎。
+
 > **统一入口**：`D:\XCodeCross\bin\xcross.cmd build` 与 `D:\XCodeCross\bin\xcross.cmd lipo`。
 > 支持 OpenStep AST 解析标准 `PBXNativeTarget`、多目标拓扑依赖、Xcode 16+ `PBXFileSystemSynchronizedRootGroup`、多级 `.xcconfig` 继承与条件设置、`.xcframework` 自动切片、增量并行的 `build.ninja`。
 

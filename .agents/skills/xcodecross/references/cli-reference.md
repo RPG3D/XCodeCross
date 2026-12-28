@@ -1,6 +1,16 @@
 # XCodeCross Unified CLI Reference (`D:\XCodeCross\bin\xcross.cmd`)
 
-所有子命令支持 `--json` 输出结构化 JSON（固定含 `ok`, `command`, `duration_sec`，失败时含 `returncode` / `error` / `stderr`）。
+批处理使用 `--json`，检查进程退出码和 `ok`。设备与调试命令返回 `exit_code` 和 `data` 或 `error`，交互式 `debug attach` 直接接管终端。
+
+## Windows iPhone 调试
+
+```powershell
+xcross.cmd device [--udid <id>] [--json] <doctor|devices|prepare|verify-ipa|ps|...>
+xcross.cmd debug <plan|fetch|build|symbols|extract|stage|sideloadly|install|status|resources|offline|check|smoke> [--config <file>] [--json]
+xcross.cmd debug attach --config <file> [--break <file:line|symbol>]
+```
+
+`debug --help` 列出可覆盖字段。[配置、签装和断点验证](../../../../docs/windows-ios-debug.md)包括独立的项目与引擎路径、已有包体和可选的资源同步。
 
 ## 1. 环境诊断
 ```powershell

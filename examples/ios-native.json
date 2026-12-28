@@ -1,0 +1,12 @@
+{
+  "project": "../samples/canaries/Canary1_iOSMetalApp/Canary1_iOSMetalApp.xcodeproj",
+  "configuration": "Debug",
+  "build_dir": "../out/native/build",
+  "build_ipa": "../out/native/Unsigned.ipa",
+  "binary": "../out/native/build/products/Debug-iphoneos/Canary1_iOSMetalApp",
+  "dsym": "../out/native/build/products/Debug-iphoneos/Canary1_iOSMetalApp.dSYM",
+  "bundle_id": "org.example.metal.debug",
+  "allow_team_suffix": true,
+  "breakpoint": "main.mm:141",
+  "expect_function": "main"
+}
