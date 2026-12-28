@@ -1,12 +1,10 @@
 # XCodeCross
 
-纯原生 Windows 通用 Xcode 交叉编译与 Apple 产物交付架构（支持 **iOS `.app`/`.ipa`**、**iOS Simulator `.ipa`**、**macOS Universal `arm64+x86_64` `.app`/`.dmg` + Hardened Runtime + 公证**，以及 **Windows 本机 USB 真机 LLDB 源码级断点调试**）。
-
-## 实测运行画廊（新旧 17 款游戏与官方工程，一游一图零重复）
-
-以下 **17 款独立游戏与官方工程**（**原生 Metal × 1 + Unity 2022 × 6 + UE 5.5.1 × 6 + UE 4.27.2 × 4**）均由 XCodeCross 在 **纯 Windows 环境** 完成交叉编译、打包与 `rcodesign` 签名，部署至 **Apple M4 Mac mini** 的 **iOS 26.5 Simulator** 或 **macOS 原生 arm64** 实跑，并使用本机 **TigerVNC** 实拍抓屏（含本轮新测 5 款大片与前序长稳实测 12 款，逐款明细见[下方明细表](#实测游戏明细)）：
-
 ![XCodeCross 纯 Windows 跨引擎编译与运行实测全量画廊（17 款）](docs/images/verification-showcase-all.png)
+
+> **17 款独立游戏与官方工程实机画廊（一游一图零重复）**：**原生 Metal × 1 + Unity 2022 × 6 + UE 5.5.1 × 6 + UE 4.27.2 × 4**，均在纯 Windows 环境交叉编译、打包并经 `rcodesign` 签名，部署至 Apple M4 Mac mini（iOS 26.5 Simulator / macOS 原生 arm64）实跑，本机 TigerVNC 实拍（[查看 17 款明细](#实测游戏明细)）。
+
+纯原生 Windows 通用 Xcode 交叉编译与 Apple 产物交付架构，支持 **iOS `.app`/`.ipa`**、**iOS Simulator `.ipa`**、**macOS Universal `arm64+x86_64` `.app`/`.dmg` + Hardened Runtime + 公证**，以及 **Windows 本机 USB 真机 LLDB 源码级断点调试**。
 
 ---
 
