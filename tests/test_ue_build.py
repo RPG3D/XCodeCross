@@ -68,6 +68,15 @@ class UeBuildTests(unittest.TestCase):
         self.file(dll.with_suffix(".runtimeconfig.json"), json.dumps({"runtimeOptions": {"tfm": "net8.0"}}))
         self.assertEqual(self.argv()[:2], [str(v8), str(dll)])
 
+    def test_null_framework_uses_target_framework_moniker(self):
+        dll = self.file(self.binaries / "DotNET/UnrealBuildTool/UnrealBuildTool.dll")
+        root = self.binaries / "ThirdParty/DotNet"
+        v8 = self.file(root / "8.0.12/win-x64/dotnet.exe")
+        self.file(root / "10.0.1/win-x64/dotnet.exe")
+        config = {"runtimeOptions": {"framework": None, "tfm": "net8.0"}}
+        self.file(dll.with_suffix(".runtimeconfig.json"), json.dumps(config))
+        self.assertEqual(self.argv()[:2], [str(v8), str(dll)])
+
     def test_explicit_ubt_host_configuration_and_arguments(self):
         self.file(self.binaries / "DotNET/UnrealBuildTool.exe")
         dll = self.file("Custom Tool Build/Custom.dll")

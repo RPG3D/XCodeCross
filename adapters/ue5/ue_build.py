@@ -27,10 +27,10 @@ def _find_dotnet(binaries: Path, ubt: Path) -> Path:
     config = ubt.with_suffix(".runtimeconfig.json")
     major = ""
     if config.is_file():
-        options = json.loads(config.read_text(encoding="utf-8-sig")).get("runtimeOptions", {})
-        major = options.get("framework", {}).get("version", "").split(".")[0]
-        if not major:
-            major = options.get("tfm", "").removeprefix("net").split(".")[0]
+        options = json.loads(config.read_text(encoding="utf-8-sig")).get("runtimeOptions") or {}
+        framework = options.get("framework") or {}
+        version = framework.get("version") or (options.get("tfm") or "").removeprefix("net")
+        major = version.partition(".")[0]
 
     def rank(path: Path) -> tuple[bool, tuple[int, ...], str]:
         versions = tuple(map(int, re.findall(r"\d+", path.name)))
