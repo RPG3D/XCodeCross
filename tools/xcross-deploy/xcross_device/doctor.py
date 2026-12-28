@@ -29,9 +29,15 @@ def repo_root() -> Path:
 
 
 def find_llvm_tool(name: str) -> Path | None:
-    candidate = repo_root() / "toolchain" / "llvm" / "bin" / name
-    if candidate.exists():
-        return candidate
+    directories = [repo_root() / "toolchain" / "llvm" / "bin"]
+    if os.environ.get("XCROSS_LLVM_BIN"):
+        directories.insert(0, Path(os.environ["XCROSS_LLVM_BIN"]))
+    if os.environ.get("ProgramFiles"):
+        directories.append(Path(os.environ["ProgramFiles"]) / "LLVM/bin")
+    for directory in directories:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
     found = shutil.which(name)
     return Path(found) if found else None
 

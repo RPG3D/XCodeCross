@@ -10,6 +10,8 @@ cross-compilation capabilities, designed for AI agents and automation:
   - xcross pack        : Package .app/.ipa/.dmg/.icns from binaries or bundles
   - xcross sign        : Standalone inside-out sign, IPA resign, verify, inspect, Apple Notary staple
   - xcross install     : Deploy & verify on USB iOS device, Mac iOS Simulator lanes, Mac .dmg/.app, TigerVNC snap
+  - xcross debug       : Build, stage, validate and debug an iOS app from Windows
+  - xcross device      : Expose the Python USB bridge without requiring the Rust device binary
   - xcross xcode       : Versioned Xcode Profile lifecycle (list/pull/extract-xip/verify/canary/use/rules)
 
 Supports `--json` across subcommands for zero-hallucination machine-readable parsing.
@@ -40,7 +42,8 @@ XCROSS_ROOT = Path(os.environ.get("XCROSS_ROOT") or _DEFAULT_ROOT).resolve()
 
 _TOOLS_DIR = XCROSS_ROOT / "tools"
 _PACK_DIR = _TOOLS_DIR / "xcross-pack"
-for _p in (str(_TOOLS_DIR), str(_PACK_DIR)):
+_DEPLOY_DIR = _TOOLS_DIR / "xcross-deploy"
+for _p in (str(_TOOLS_DIR), str(_PACK_DIR), str(_DEPLOY_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -61,6 +64,16 @@ from xcross_pack import (  # noqa: E402
 
 PROTECTED_SIM_UDIDS = {"9F85E5B9-C9B8-47F5-87A3-B6164FD8D5CB"}
 DEFAULT_MAC_TMP_BASE = "~/Desktop/XCodeCross/tmp"
+
+
+def _deploy_cmd() -> list[str]:
+    venv = _DEPLOY_DIR / ".venv" / "Scripts" / "python.exe"
+    return [str(venv) if venv.is_file() else sys.executable, str(_DEPLOY_DIR / "xcross_deploy.py")]
+
+
+def _device_cmd() -> list[str]:
+    dev_bin = XCROSS_ROOT / "bin" / "xcross-device.exe"
+    return [str(dev_bin)] if dev_bin.exists() else _deploy_cmd()
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> int:
@@ -207,13 +220,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     usb_devices: Any = None
     if args.check_usb:
-        dev_bin = XCROSS_ROOT / "bin" / "xcross-device.exe"
-        if dev_bin.exists():
-            dp = _run_proc([str(dev_bin), "devices", "--json"], capture=True, timeout=20)
-            try:
-                usb_devices = json.loads(dp.stdout) if dp.stdout.strip() else {"rc": dp.returncode}
-            except Exception:
-                usb_devices = {"rc": dp.returncode, "stdout": _tail(dp.stdout, 500), "stderr": _tail(dp.stderr, 500)}
+        dp = _run_proc([*_device_cmd(), "--json", "devices"], capture=True, timeout=20)
+        try:
+            usb_devices = json.loads(dp.stdout) if dp.stdout.strip() else {"rc": dp.returncode}
+        except Exception:
+            usb_devices = {"rc": dp.returncode, "stdout": _tail(dp.stdout, 500), "stderr": _tail(dp.stderr, 500)}
 
     ok = proc.returncode == 0 and profile_err is None and not rcodesign_path.startswith("MISSING")
     payload: dict[str, Any] = {
@@ -727,6 +738,8 @@ def cmd_sign_bundle(args: argparse.Namespace) -> int:
 
 
 def cmd_sign_resign_ipa(args: argparse.Namespace) -> int:
+    from xcross_device.debug_package import read_ipa_main
+
     t0 = time.time()
     ipa_in = Path(args.ipa).resolve()
     ipa_out = Path(args.out).resolve() if args.out else ipa_in.with_name(f"{ipa_in.stem}_resigned.ipa")
@@ -734,21 +747,18 @@ def cmd_sign_resign_ipa(args: argparse.Namespace) -> int:
     try:
         if not ipa_in.exists():
             raise FileNotFoundError(f"IPA not found: {ipa_in}")
+        if ipa_in == ipa_out or (ipa_out.exists() and ipa_in.samefile(ipa_out)):
+            raise ValueError("Choose a separate output path for the re-signed IPA.")
         with zipfile.ZipFile(ipa_in, "r") as zf:
+            prefix, info, exe_name, _ = read_ipa_main(zf)
             zf.extractall(tmp_dir)
 
         payload_dir = tmp_dir / "Payload"
-        apps = sorted(payload_dir.glob("*.app")) if payload_dir.exists() else []
-        if not apps:
-            raise ValueError(f"No Payload/*.app found inside {ipa_in}")
-        app_dir = apps[0]
-
+        app_dir = tmp_dir / prefix
         info_plist = app_dir / "Info.plist"
-        info = plistlib.loads(info_plist.read_bytes()) if info_plist.exists() else {}
-        bundle_id = args.bundle_id or str(info.get("CFBundleIdentifier") or "")
-        exe_name = str(info.get("CFBundleExecutable") or app_dir.stem)
+        bundle_id = args.bundle_id or info["CFBundleIdentifier"]
 
-        if args.bundle_id and info_plist.exists():
+        if args.bundle_id:
             info["CFBundleIdentifier"] = args.bundle_id
             with open(info_plist, "wb") as f:
                 plistlib.dump(info, f, fmt=plistlib.FMT_BINARY, sort_keys=True)
@@ -820,30 +830,34 @@ def cmd_sign_verify(args: argparse.Namespace) -> int:
 
     # 1) Local Windows static check
     if target.suffix.lower() == ".ipa" or (target.is_dir() and target.name.endswith(".app") and not _detect_app_is_macos(target)):
-        dev_bin = XCROSS_ROOT / "bin" / "xcross-device.exe"
-        if dev_bin.exists():
-            vcmd = [str(dev_bin), "verify-ipa", str(target), "--json"]
-            if args.target_udid:
-                vcmd.extend(["--target-udid", args.target_udid])
-            vp = _run_proc(vcmd, capture=True, timeout=60)
-            parsed_v: Any = None
-            try:
-                parsed_v = json.loads(vp.stdout) if vp.stdout.strip() else {"rc": vp.returncode}
-            except Exception:
-                parsed_v = {"rc": vp.returncode, "stdout": _tail(vp.stdout), "stderr": _tail(vp.stderr)}
-            checks["static_verify_ipa"] = parsed_v
-            if vp.returncode != 0:
-                vdata = parsed_v.get("data", {}) if isinstance(parsed_v, dict) else {}
-                plats = [str(x).lower() for x in (vdata.get("supported_platforms") or [])]
-                has_sig = bool(vdata.get("has_code_signature"))
-                # Simulator / explicit --allow-adhoc bundles are valid if code signature exists,
-                # even though they cannot be sideloaded to unjailbroken physical iOS devices.
-                is_sim_bundle = ("iphonesimulator" in plats) and ("iphoneos" not in plats)
-                if has_sig and (args.allow_adhoc or is_sim_bundle):
-                    checks["static_verify_ipa"]["signature_valid_for_target"] = True
-                    checks["static_verify_ipa"]["installable_on_physical_device"] = False
-                else:
-                    overall_ok = False
+        # Use the same Mach-O and entitlement inspection as debug install, even
+        # when the optional Rust device bridge is on disk.
+        vcmd = [*_deploy_cmd(), "--json", "verify-ipa", str(target)]
+        if args.target_udid:
+            vcmd.extend(["--target-udid", args.target_udid])
+        vp = _run_proc(vcmd, capture=True, timeout=60)
+        parsed_v: Any = None
+        try:
+            parsed_v = json.loads(vp.stdout) if vp.stdout.strip() else {"rc": vp.returncode}
+        except Exception:
+            parsed_v = {"rc": vp.returncode, "stdout": _tail(vp.stdout), "stderr": _tail(vp.stderr)}
+        checks["static_verify_ipa"] = parsed_v
+        if vp.returncode != 0 or not isinstance(parsed_v, dict) or not parsed_v.get("ok"):
+            vdata = parsed_v.get("data") if isinstance(parsed_v, dict) else None
+            if not isinstance(vdata, dict):
+                vdata = {}
+            plats = [str(x).lower() for x in (vdata.get("supported_platforms") or [])]
+            images = vdata.get("macho") or []
+            has_sig = bool(vdata.get("has_code_signature") and images) and all(
+                image.get("has_code_signature") for image in images
+            )
+            # Static signature presence does not establish device authorization.
+            is_sim_bundle = ("iphonesimulator" in plats) and ("iphoneos" not in plats)
+            if has_sig and (args.allow_adhoc or is_sim_bundle):
+                checks["static_verify_ipa"]["accepted_static_only"] = True
+                checks["static_verify_ipa"]["installable_on_physical_device"] = False
+            else:
+                overall_ok = False
     else:
         rcodesign = find_rcodesign(None)
         rp = _run_proc([str(rcodesign), "print-signature-info", str(target)], capture=True, timeout=60)
@@ -1021,11 +1035,7 @@ def cmd_sign_inspect(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 def cmd_install_ios_device(args: argparse.Namespace) -> int:
     t0 = time.time()
-    dev_bin = XCROSS_ROOT / "bin" / "xcross-device.exe"
-    if not dev_bin.exists():
-        return _emit({"ok": False, "command": "xcross install ios-device", "error": f"Missing {dev_bin}"}, args.json)
-
-    cmd = [str(dev_bin)]
+    cmd = _device_cmd()
     if args.udid:
         cmd.extend(["--udid", args.udid])
     if args.auto_setup:
@@ -1595,6 +1605,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="XCodeCross Unified AI-First CLI (Build / Pack / Sign / Install / Update Xcode)",
     )
     sub = parser.add_subparsers(dest="domain", required=True)
+    sub.add_parser("device", help="Python USB bridge and developer device tools")
+    sub.add_parser("debug", help="Windows iOS build, packaging, signing handoff and native LLDB")
 
     # --- doctor ---
     p_doc = sub.add_parser("doctor", help="Check toolchain, active Xcode profile, SDKs, rcodesign, USB devices")
@@ -1743,7 +1755,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst = sub.add_parser("install", help="Deploy & test on USB iOS device, Mac Simulator, Mac .dmg/.app, TigerVNC")
     inst_sub = p_inst.add_subparsers(dest="inst_cmd", required=True)
 
-    p_id = inst_sub.add_parser("ios-device", help="USB iOS device bridge via xcross-device.exe")
+    p_id = inst_sub.add_parser("ios-device", help="USB iOS device bridge (Rust or Python)")
     p_id.add_argument(
         "--action",
         required=True,
@@ -1858,6 +1870,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] in ("device", "debug"):
+        # Preserve the interactive terminal, the device CLI's --json envelope and exit codes.
+        args = sys.argv[1:] if sys.argv[1] == "debug" else sys.argv[2:]
+        return subprocess.call([*_deploy_cmd(), *args])
+
     # Special-case `xcross lipo ...` so lipo flags like `-info`, `-create`, `-thin`
     # never collide with argparse option parsing, with or without `--json`.
     if len(sys.argv) >= 2 and sys.argv[1] == "lipo" and not any(x in ("-h", "--help") for x in sys.argv[2:]):
