@@ -1,6 +1,16 @@
 # XCodeCross
 
-纯原生 Windows 通用 Xcode 交叉编译与 Apple 产物交付架构（支持 **iOS `.app`/`.ipa`**、**iOS Simulator `.ipa`**、**macOS Universal `arm64+x86_64` `.app`/`.dmg` + Hardened Runtime + 公证**）。
+纯原生 Windows 通用 Xcode 交叉编译与 Apple 产物交付架构（支持 **iOS `.app`/`.ipa`**、**iOS Simulator `.ipa`**、**macOS Universal `arm64+x86_64` `.app`/`.dmg` + Hardened Runtime + 公证**，以及 **Windows 本机 USB 真机 LLDB 源码级断点调试**）。
+
+## 实测运行画廊（新旧 17 款游戏与官方工程，一游一图零重复）
+
+以下 **17 款独立游戏与官方工程**（**原生 Metal × 1 + Unity 2022 × 6 + UE 5.5.1 × 6 + UE 4.27.2 × 4**）均由 XCodeCross 在 **纯 Windows 环境** 完成交叉编译、打包与 `rcodesign` 签名，部署至 **Apple M4 Mac mini** 的 **iOS 26.5 Simulator** 或 **macOS 原生 arm64** 实跑，并使用本机 **TigerVNC** 实拍抓屏（含本轮新测 5 款大片与前序长稳实测 12 款，逐款明细见[下方明细表](#实测游戏明细)）：
+
+![XCodeCross 纯 Windows 跨引擎编译与运行实测全量画廊（17 款）](docs/images/verification-showcase-all.png)
+
+---
+
+## 核心特性
 
 - **面向 Xcode 本身，与具体引擎/App 解耦**：OpenStep AST 解析任意 `.xcworkspace`/`.xcodeproj`（含 `PBXNativeTarget`、多目标依赖、Xcode 16 `PBXFileSystemSynchronizedRootGroup`、多级 `.xcconfig` 继承与条件设置、`.xcframework` 切片），编译前统一收敛为版本化 `BuildPlan IR` + `build.ninja`。
 - **Xcode 升级零改源码**：通过 `profiles/xcode-<ver>/profile.json` 数据包隔离 SDK / `darwin-rt` / `DTXcode*` 元数据，通过 `rules/apple-flags.json` 外置 Apple 私有编译链接参数策略，配合 5 样本 Canary 自动门禁一键验收新版本 Xcode。
@@ -79,11 +89,7 @@ $cfg = '.\examples\ios-native.json'
 
 完整环境准备、P12/`rcodesign` 签装与 7 天续签、资源同步与报错排查见 **[Windows 真机调试指南](docs/windows-ios-debug.md)**（离线回归测试：`python -m unittest discover -s tests`）。
 
-## 实测验证效果
-
-以下合并展示 **新旧两批共 17 款独立游戏与官方工程**（**原生 Metal × 1 + Unity 2022 × 6 + UE 5.5.1 × 6 + UE 4.27.2 × 4**，**一游一图零重复**），均由 XCodeCross 在 **纯 Windows 环境** 完成交叉编译、打包与 `rcodesign` 签名，部署至 **Apple M4 Mac mini** 的 **iOS 26.5 Simulator** 或 **macOS 原生 arm64** 实跑，并使用本机 **TigerVNC** 实拍抓屏（前 5 款为本轮新测大片，后 12 款为前序长稳实测全保留）：
-
-![XCodeCross 纯 Windows 跨引擎编译与运行实测全量画廊（17 款）](docs/images/verification-showcase-all.png)
+## 实测游戏明细
 
 | # | 工程（一游一图零重复） | 引擎 / 渲染管线 | Windows 交叉编译与打包链路 | 运行平台与实机验收 |
 | :---: | :--- | :--- | :--- | :--- |
