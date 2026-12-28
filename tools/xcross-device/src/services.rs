@@ -1,7 +1,7 @@
 use crate::device::{get_device_info, major_ios_version, open_dvt_transport, open_rsd_session, plist_to_json, resolve_device};
 use crate::doctor::{find_llvm_tool, repo_root};
 use crate::errors::{AppError, exit_code};
-use crate::ipa::{inspect_ipa_or_app, parse_mobileprovision_bytes};
+use crate::ipa::{clean_install_identity, inspect_ipa_or_app, parse_mobileprovision_bytes};
 use crate::symbolizer::symbolicate_ips;
 use chrono::Local;
 use idevice::services::afc::opcode::AfcFopenMode;
@@ -73,25 +73,38 @@ pub async fn list_apps(
     Ok(Value::Array(out))
 }
 
-pub async fn install_app(
-    ipa_path: &Path,
-    udid: Option<&str>,
-    verify: bool,
-    clean: bool,
-) -> Result<Value, AppError> {
-    if !ipa_path.exists() {
+fn checked_clean_target(ipa: &Path, expected: Option<&str>) -> Result<(String, String), AppError> {
+    let (id, executable) = clean_install_identity(ipa)
+        .map_err(|e| AppError::new(exit_code::SIGNING_ERROR, e))?;
+    if expected.is_some_and(|target| target != id) {
         return Err(AppError::new(
-            exit_code::GENERAL_ERROR,
-            format!("安装包不存在: {}", ipa_path.display()),
+            exit_code::SIGNING_ERROR,
+            format!("清装目标与安装包的 Bundle ID（{id}）不一致，已取消安装"),
         ));
     }
-    let dev = resolve_device(udid).await?;
+    Ok((id, executable))
+}
+
+fn install_metadata(
+    ipa_path: &Path,
+    udid: &str,
+    verify: bool,
+    clean: bool,
+    expected: Option<&str>,
+) -> Result<(Option<String>, Value), AppError> {
     let mut inspection_json = Value::Null;
-    let mut bundle_id: Option<String> = None;
+    let mut bundle_id = if clean {
+        Some(checked_clean_target(ipa_path, expected)?.0)
+    } else {
+        None
+    };
 
     if verify {
-        let insp = inspect_ipa_or_app(ipa_path, Some(&dev.udid))
+        let insp = inspect_ipa_or_app(ipa_path, Some(udid))
             .map_err(|e| AppError::new(exit_code::SIGNING_ERROR, e))?;
+        if bundle_id.as_ref().is_some_and(|bid| bid != &insp.bundle_id) {
+            return Err(AppError::new(exit_code::SIGNING_ERROR, "清装目标和预检的 Bundle ID 不一致"));
+        }
         bundle_id = Some(insp.bundle_id.clone());
         inspection_json = serde_json::to_value(&insp).unwrap_or(Value::Null);
         if !insp.installable {
@@ -103,13 +116,56 @@ pub async fn install_app(
         }
     }
 
-    if clean {
-        if let Some(bid) = &bundle_id {
-            if let Ok(mut inst) = InstallationProxyClient::connect(&dev.provider).await {
-                let _ = inst.uninstall(bid.clone(), None).await;
-            }
-        }
+    Ok((bundle_id, inspection_json))
+}
+
+async fn remove_existing_app(
+    inst: &mut InstallationProxyClient,
+    bid: &str,
+) -> Result<bool, idevice::IdeviceError> {
+    let apps = inst.get_apps(Some("User"), Some(vec![bid.to_owned()])).await?;
+    if !apps.contains_key(bid) {
+        return Ok(false);
     }
+    inst.uninstall(bid, None).await?;
+    Ok(true)
+}
+
+pub async fn install_app(
+    ipa_path: &Path,
+    udid: Option<&str>,
+    verify: bool,
+    clean: bool,
+) -> Result<Value, AppError> {
+    install_for_target(ipa_path, udid, verify, clean, None).await
+}
+
+async fn install_for_target(
+    ipa_path: &Path,
+    udid: Option<&str>,
+    verify: bool,
+    clean: bool,
+    expected: Option<&str>,
+) -> Result<Value, AppError> {
+    if !ipa_path.exists() {
+        return Err(AppError::new(
+            exit_code::GENERAL_ERROR,
+            format!("安装包不存在: {}", ipa_path.display()),
+        ));
+    }
+    let dev = resolve_device(udid).await?;
+    let (bundle_id, inspection_json) = install_metadata(ipa_path, &dev.udid, verify, clean, expected)?;
+
+    let clean_reinstall = if let Some(bid) = bundle_id.as_deref().filter(|_| clean) {
+        let mut inst = InstallationProxyClient::connect(&dev.provider)
+            .await
+            .map_err(|e| AppError::from_idevice(e, exit_code::GENERAL_ERROR))?;
+        remove_existing_app(&mut inst, bid)
+            .await
+            .map_err(|e| AppError::from_idevice(e, exit_code::GENERAL_ERROR))?
+    } else {
+        false
+    };
 
     idevice::utils::installation::install_package(&dev.provider, ipa_path, None)
         .await
@@ -119,7 +175,7 @@ pub async fn install_app(
         "udid": dev.udid,
         "ipa": ipa_path.display().to_string(),
         "bundle_id": bundle_id,
-        "clean_reinstall": clean,
+        "clean_reinstall": clean_reinstall,
         "inspection": inspection_json,
         "installed": true,
     }))
@@ -1292,6 +1348,34 @@ pub async fn run_lldb_batch(
     }))
 }
 
+fn redeploy_target(
+    ipa_path: Option<&Path>,
+    bundle_id_opt: Option<&str>,
+    clean: bool,
+    skip_install: bool,
+) -> Result<(String, Option<String>), AppError> {
+    if let Some(ipa) = ipa_path.filter(|_| clean && !skip_install) {
+        let (id, exe) = checked_clean_target(ipa, bundle_id_opt)?;
+        return Ok((id, Some(exe)));
+    }
+    let mut bundle_id = bundle_id_opt.map(|s| s.to_string());
+    let mut exe_name: Option<String> = None;
+    if let Some(ipa) = ipa_path {
+        let insp = inspect_ipa_or_app(ipa, None)
+            .map_err(|e| AppError::new(exit_code::SIGNING_ERROR, e))?;
+        if bundle_id.is_none() && !insp.bundle_id.is_empty() {
+            bundle_id = Some(insp.bundle_id);
+        }
+        if !insp.executable.is_empty() {
+            exe_name = Some(insp.executable);
+        }
+    }
+    let bundle_id = bundle_id.ok_or_else(|| {
+        AppError::new(exit_code::GENERAL_ERROR, "必须提供 --bundle-id 或包含合法 Info.plist 的 --ipa")
+    })?;
+    Ok((bundle_id, exe_name))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_redeploy_bundle(
     ipa_path: Option<&Path>,
@@ -1312,21 +1396,7 @@ pub async fn run_redeploy_bundle(
 ) -> Result<Value, AppError> {
     let t0 = Instant::now();
 
-    let mut bundle_id = bundle_id_opt.map(|s| s.to_string());
-    let mut exe_name: Option<String> = None;
-    if let Some(ipa) = ipa_path {
-        let insp = inspect_ipa_or_app(ipa, None)
-            .map_err(|e| AppError::new(exit_code::SIGNING_ERROR, e))?;
-        if bundle_id.is_none() && !insp.bundle_id.is_empty() {
-            bundle_id = Some(insp.bundle_id);
-        }
-        if !insp.executable.is_empty() {
-            exe_name = Some(insp.executable);
-        }
-    }
-    let bundle_id = bundle_id.ok_or_else(|| {
-        AppError::new(exit_code::GENERAL_ERROR, "必须提供 --bundle-id 或包含合法 Info.plist 的 --ipa")
-    })?;
+    let (bundle_id, exe_name) = redeploy_target(ipa_path, bundle_id_opt, clean, skip_install)?;
 
     let run_dir = out_dir.map(|p| p.to_path_buf()).unwrap_or_else(|| {
         let ts = Local::now().format("%Y%m%d_%H%M%S");
@@ -1362,7 +1432,8 @@ pub async fn run_redeploy_bundle(
 
     // 3. Install
     let install_res = if let (Some(ipa), false) = (ipa_path, skip_install) {
-        Some(install_app(ipa, Some(&actual_udid), verify, clean).await?)
+        // Revalidate against the pre-kill selection in case the IPA was replaced.
+        Some(install_for_target(ipa, Some(&actual_udid), verify, clean, Some(&bundle_id)).await?)
     } else {
         None
     };
@@ -1538,4 +1609,154 @@ pub async fn run_redeploy_bundle(
         serde_json::to_string_pretty(&result).unwrap_or_default(),
     );
     Ok(result)
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use zip::write::SimpleFileOptions;
+
+    const BID: &str = "org.example.app";
+
+    fn write_ipa(path: &Path, id: &str, count: usize, executable: bool, extra: Option<&str>) {
+        let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let mut info = Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), id.into());
+        info.insert("CFBundleExecutable".into(), "Example".into());
+        if let Some(name) = extra {
+            archive.start_file(name, SimpleFileOptions::default()).unwrap();
+            let mut extra_info = info.clone();
+            if name.ends_with("Service-Info.plist") {
+                extra_info.remove("CFBundleIdentifier");
+            }
+            plist::to_writer_binary(&mut archive, &extra_info).unwrap();
+        }
+        for index in 0..count {
+            let prefix = format!("Payload/App{index}.app");
+            archive.start_file(format!("{prefix}/Info.plist"), SimpleFileOptions::default()).unwrap();
+            plist::to_writer_binary(&mut archive, &info).unwrap();
+            if executable {
+                archive.start_file(format!("{prefix}/Example"), SimpleFileOptions::default()).unwrap();
+                archive.write_all(b"sample").unwrap();
+            }
+        }
+        drop(archive.finish().unwrap());
+    }
+
+    fn metadata(
+        id: &str, count: usize, executable: bool, clean: bool, extra: Option<&str>,
+    ) -> Result<(Option<String>, Value), AppError> {
+        let path = std::env::temp_dir().join(format!("{}.ipa", uuid::Uuid::new_v4()));
+        write_ipa(&path, id, count, executable, extra);
+        let result = install_metadata(&path, "test", false, clean, None);
+        fs::remove_file(path).unwrap();
+        result
+    }
+
+    #[test]
+    fn clean_redeploy_binds_the_package_before_work_and_checks_it_again_at_install() {
+        let path = std::env::temp_dir().join(format!("{}.ipa", uuid::Uuid::new_v4()));
+        let other = "org.example.other";
+        write_ipa(&path, BID, 1, true, None);
+        let mismatch = redeploy_target(Some(&path), Some(other), true, false);
+        let selected = redeploy_target(Some(&path), None, true, false).unwrap();
+        let skipped = redeploy_target(Some(&path), Some(other), true, true);
+        let normal = redeploy_target(Some(&path), Some(other), false, false);
+        write_ipa(&path, other, 1, true, None);
+        let replaced = install_metadata(&path, "test", false, true, Some(&selected.0));
+        fs::remove_file(path).unwrap();
+        assert!(mismatch.is_err());
+        assert_eq!(selected, (BID.to_owned(), Some("Example".to_owned())));
+        assert!(replaced.is_err());
+        assert_eq!(skipped.unwrap().0, other);
+        assert_eq!(normal.unwrap().0, other);
+        assert_eq!(redeploy_target(None, Some(BID), true, false).unwrap().0, BID);
+    }
+
+    #[test]
+    fn no_verify_still_identifies_the_clean_install_target() {
+        assert_eq!(metadata(BID, 1, true, true, None).unwrap(), (Some(BID.to_string()), Value::Null));
+        let other = Some("Payload/App0.app/Service-Info.plist");
+        assert_eq!(metadata(BID, 1, true, true, other).unwrap().0.as_deref(), Some(BID));
+        assert_eq!(metadata(BID, 1, true, false, None).unwrap(), (None, Value::Null));
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_packages_cannot_trigger_removal() {
+        assert!(metadata(BID, 2, true, true, None).is_err());
+        assert!(metadata(BID, 1, false, true, None).is_err());
+        assert!(metadata("org..bad", 1, true, true, None).is_err());
+        assert!(metadata("", 1, true, true, None).is_err());
+        for path in ["Payload/Carrier.bundle/Info.plist", "other/Example/Info.plist"] {
+            assert!(metadata(BID, 1, true, true, Some(path)).is_err());
+        }
+    }
+
+    #[test]
+    fn developer_install_requires_the_actual_app_directory() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let app = root.join("Example.app");
+        fs::create_dir_all(&app).unwrap();
+        let mut info = Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), BID.into());
+        info.insert("CFBundleExecutable".into(), "Example".into());
+        plist::to_file_xml(app.join("Info.plist"), &info).unwrap();
+        fs::write(app.join("Example"), b"sample").unwrap();
+        let parent = clean_install_identity(&root);
+        let direct = clean_install_identity(&app);
+        fs::remove_file(app.join("Info.plist")).unwrap();
+        fs::remove_file(app.join("Example")).unwrap();
+        fs::remove_dir(&app).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert!(parent.is_err());
+        assert_eq!(direct.unwrap().0, BID);
+    }
+
+    async fn reply(stream: &mut DuplexStream, value: Value) {
+        let mut buf = Vec::new();
+        plist::to_writer_xml(&mut buf, &value).unwrap();
+        stream.write_u32(buf.len() as u32).await.unwrap();
+        stream.write_all(&buf).await.unwrap();
+    }
+
+    async fn request(stream: &mut DuplexStream) -> Value {
+        let mut buf = vec![0; stream.read_u32().await.unwrap() as usize];
+        stream.read_exact(&mut buf).await.unwrap();
+        plist::from_bytes(&buf).unwrap()
+    }
+
+    #[tokio::test]
+    async fn clean_install_only_uninstalls_the_matching_user_app() {
+        let found = json!({"LookupResult": {BID: {}}});
+        let complete = json!({"Status": "Complete"});
+        let failure = json!({"ErrorDescription": "denied"});
+        for (lookup, uninstall, expected) in [
+            (json!({"LookupResult": {"org.example.other": {}}}), None, Some(false)),
+            (failure.clone(), None, None),
+            (found.clone(), Some(failure), None),
+            (found, Some(complete), Some(true)),
+        ] {
+            // Exercise idevice's real InstallationProxy protocol over a pair of memory streams.
+            let (client, mut peer) = tokio::io::duplex(8192);
+            let mut inst = InstallationProxyClient::new(idevice::Idevice::new(Box::new(client), ""));
+            reply(&mut peer, lookup).await;
+            if let Some(result) = &uninstall {
+                reply(&mut peer, result.clone()).await;
+            }
+            peer.shutdown().await.unwrap();
+            assert_eq!(remove_existing_app(&mut inst, BID).await.ok(), expected);
+            drop(inst);
+            let query = request(&mut peer).await;
+            assert_eq!(query["Command"], "Lookup");
+            assert_eq!(query["ClientOptions"]["ApplicationType"], "User");
+            assert_eq!(query["ClientOptions"]["BundleIDs"], json!([BID]));
+            if uninstall.is_some() {
+                let command = request(&mut peer).await;
+                assert_eq!(command["Command"], "Uninstall");
+                assert_eq!(command["ApplicationIdentifier"], BID);
+            }
+            assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+        }
+    }
 }

@@ -243,11 +243,8 @@ async def _container(bundle_id: str, udid: str):
     from .session import lockdown_context
 
     async with lockdown_context(udid=udid) as lc:
-        afc = await HouseArrestService.create(lc, bundle_id=bundle_id, documents_only=False)
-        try:
+        async with await HouseArrestService.create(lc, bundle_id=bundle_id, documents_only=False) as afc:
             yield afc
-        finally:
-            await afc.close()
 
 
 async def sync_resources(

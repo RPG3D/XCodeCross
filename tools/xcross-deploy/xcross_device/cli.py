@@ -151,7 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst = sub.add_parser("install", help="Install/replace .ipa on device")
     p_inst.add_argument("ipa", type=Path)
     p_inst.add_argument("--no-verify", action="store_true", help="Skip static signing pre-flight check")
-    p_inst.add_argument("--clean", action="store_true", help="Uninstall existing bundle before installing")
+    clean_help = "Uninstall the target and delete its sandbox before installation, even with --no-verify"
+    p_inst.add_argument("--clean", action="store_true", help=clean_help)
 
     p_un = sub.add_parser("uninstall", help="Uninstall app by bundle ID")
     p_un.add_argument("bundle_id")
@@ -254,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_red.add_argument("--duration", type=float, default=8.0)
     p_red.add_argument("--screenshot-delay", type=float, default=3.0)
     p_red.add_argument("--max-dim", type=int, default=1280)
-    p_red.add_argument("--clean", action="store_true")
+    p_red.add_argument("--clean", action="store_true", help=clean_help)
     p_red.add_argument("--skip-install", action="store_true")
     p_red.add_argument("--no-verify", action="store_true")
     p_red.add_argument("--sandbox-path", default="/Documents")

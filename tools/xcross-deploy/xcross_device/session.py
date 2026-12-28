@@ -477,11 +477,25 @@ async def app_debug_status(
         return result
 
 
+def checked_clean_target(package: Path, expected: str | None) -> tuple[str, str]:
+    from .debug_package import clean_install_identity
+
+    try:
+        target, exe = clean_install_identity(package)
+    except Exception as exc:
+        raise XCrossDeviceError(f"无法确认清装目标，未卸载任何应用: {exc}", code=ExitCode.SIGNING_ERROR) from exc
+    if expected is not None and expected != target:
+        raise XCrossDeviceError("清装包与目标 Bundle ID 不一致，未卸载任何应用。", code=ExitCode.SIGNING_ERROR)
+    return target, exe
+
+
 async def install_app(
     ipa_path: Path,
     udid: str | None = None,
     verify: bool = True,
     clean: bool = False,
+    *,
+    expected_bundle_id: str | None = None,
 ) -> dict[str, Any]:
     from pymobiledevice3.services.installation_proxy import InstallationProxyService
 
@@ -501,6 +515,12 @@ async def install_app(
                 )
 
         bundle_id = inspection["bundle_id"] if inspection else None
+        if clean:
+            target_id, _ = checked_clean_target(ipa_path, expected_bundle_id)
+            if inspection and target_id != bundle_id:
+                raise XCrossDeviceError("清装目标与预检的 Bundle ID 不一致，未卸载任何应用。", code=ExitCode.SIGNING_ERROR)
+            bundle_id = target_id
+        uninstalled = False
         progress_events: list[dict[str, Any]] = []
 
         def _handler(pct: Any, *rest: Any) -> None:
@@ -516,8 +536,11 @@ async def install_app(
                     upload = contextlib.nullcontext(None)
                 async with upload as remote:
                     if clean and bundle_id:
-                        with contextlib.suppress(Exception):
+                        # Wait for a successful upload before touching the existing sandbox.
+                        apps = await svc.get_apps(application_type="User", bundle_identifiers=[bundle_id])
+                        if bundle_id in apps:
                             await _maybe_await(svc.uninstall(bundle_id))
+                            uninstalled = True
                     if remote is not None:
                         await svc.send_package("Install", {}, _handler, remote)
                     else:
@@ -531,7 +554,7 @@ async def install_app(
             "udid": actual_udid,
             "ipa": str(ipa_path),
             "bundle_id": bundle_id,
-            "clean_reinstall": clean,
+            "clean_reinstall": uninstalled,
             "inspection": inspection,
             "installed": True,
         }

@@ -61,6 +61,8 @@ $cfg = '.\examples\app.local.json'
 
 显式执行 `& $xc debug fetch --config $cfg --json` 才会调用它。`fetch_command` 和 `build_command` 都是参数数组，直接启动进程。不要拼接 shell 命令，不要把令牌或密码放入参数、日志或示例。只执行可信的本地配置。占位符可用 `{root}`（仓库根目录）、`{python}`（当前解释器）及已配置的路径，如 `{engine_root}`、`{project}`、`{binary}`。单个参数中的空格无需嵌套引号。
 
+`fetch_command`、`build_command`、`build_args` 和 `launch_args` 都支持 `{{name}}` 转义。比如 `["--source={ipa}", "--template={{ipa}}", "{{word}}"]` 会展开第一个参数中的包路径，后两个参数分别保留 `--template={ipa}` 和 `{word}`。普通 JSON 对象的花括号无需改写。未配置的单层路径占位符仍会报错。
+
 ### 从原生工程在 Windows 生成调试包
 
 另备 Rust/Cargo 与 Windows MSVC 链接环境、LLVM 的 `clang`、`ld64.lld`、`llvm-ar` 等主机工具，以及自行取得的 Apple SDK 和对应的 Darwin compiler-rt。SDK 和签名材料不随仓库分发。使用已有 SDK profile，或从自己的 Xcode XIP 中提取。
@@ -89,6 +91,8 @@ $cfg = '.\examples\ios-native.json'
 - `ld64.lld` 报 `unknown architecture arm64e.x1-ios` 时优先检查 SDK 和 LLVM 的组合。实测 iPhoneOS 27.2 的 .tbd 在 LLVM 22.1.5 失败，换用 [LLVM 23.1.7 Windows x64 完整工具包](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7) 通过。[LLVM 对应修复](https://github.com/llvm/llvm-project/pull/224185)
 - `symbols` 需要未 strip 的程序、链接所用的对象文件和可用的 `dsymutil.exe`。可指定 `--dsymutil`，也会查找 LLVM 和已有 Android NDK 的 Windows 主机工具。`llvm_bin`、`dsymutil`、`lldb` 可以来自各自的目录。
 - 已有 dSYM 直接使用。生成命令拒绝覆盖。UUID 相同但 `__debug_info` 或 `__debug_line` 为空同样会报错。重签无法还原被裁掉的调试信息。
+
+在 `.xcconfig` 里，搜索路径可以引用数组或多路径变量。引用数组后用 `$(inherited)` 或 `${inherited}` 追加的目录仍是独立项。`$(MY_INCS)` 可展开成多个目录，`"$(VENDOR)"` 保留为一个目录。自定义根变量里的 `D:/SDK Relative` 默认按一个带空格的绝对路径处理。如果要表示两个路径，请写成 `"D:/SDK" Relative` 或在工程里使用数组。含空格的路径建议逐项加引号。
 
 ### UE 项目和引擎在不同位置
 
@@ -125,6 +129,14 @@ $cfg = '.\examples\game.local.json'
 
 ## 3. 签装和续签
 
+**命令行指定的包优先于 JSON 配置。** 下表的顺序只用于同一来源内有多个候选项的情况。指定文件不存在时直接报错，不会打开另一个旧包。
+
+| 命令 | 先查命令行 | 没有显式指定时再查 JSON |
+| --- | --- | --- |
+| `debug extract`、`debug stage` | `--ipa` → `--build-ipa` | `ipa` → `build_ipa` |
+| `debug sideloadly` | `--output` → `--ipa` → `--build-ipa` | `output` → `ipa` → `build_ipa` |
+| `debug install` | `--signed-ipa` → `--ipa` | `signed_ipa` → `ipa` |
+
 ### Windows 个人账号
 
 ```powershell
@@ -134,7 +146,7 @@ $cfg = '.\examples\game.local.json'
 & $xc debug status --config $cfg --json
 ```
 
-1. `sideloadly` 按 `output → ipa → build_ipa` 的顺序选文件，返回 `waiting_for_user` 只表示已调用桌面程序。检查窗口里的 IPA 和设备，必要时手动选同一个文件。在 Sideloadly 内登录和验证，开启自动刷新，再执行签装。命令不接收 Apple 密码、验证码，不代点重试。
+1. `sideloadly` 返回 `waiting_for_user` 只表示已调用桌面程序。对照返回的 `ipa` 路径检查窗口里的 IPA 和设备，必要时手动选同一个文件。在 Sideloadly 内登录和验证，开启自动刷新，再执行签装。命令不接收 Apple 密码、验证码，不代点重试。
 2. `bundle_id` 是目标基础 ID。部分签装工具会追加团队后缀，可用 `allow_team_suffix: true` 允许受限匹配，或填 `installed_bundle_id` 精确指定手机上的 ID。可选 `build_number`（字符串）和 `executable` 能防止连错版本。存在歧义时直接指定完整 ID。
 3. `status` 成功表示查询完成，核对 `installed=true`、`is_placeholder=false`、`get_task_allow=true` 以及可取得的 `profile.expired` 和 `profile.target_udid_matched`。`profile_validated=true` 仍不能证明首次启动已获信任。首次安装后保持 iPhone 联网，按系统提示在「设置 → 通用 → VPN 与设备管理」核对并信任自己的开发者身份。
 4. [Apple Personal Team 限制](https://developer.apple.com/help/account/basics/about-your-developer-account/)包括单台设备最多 3 个免费开发 App、描述文件有效期 7 天。[Sideloadly 自动刷新](https://sideloadly.io/faq.html)需要电脑上的守护进程能通过 USB 或已配置的 Wi-Fi 检测到手机。保留缓存，更新时使用同一账号和 Bundle ID。再次读取 `profile.expiration_date` 验证到期时间是否延后。自动刷新仍需重新签发。
@@ -149,7 +161,15 @@ $cfg = '.\examples\game.local.json'
 & $xc debug install --config $cfg --signed-ipa '.\out\debug\Signed.ipa' --json
 ```
 
-原包已具备调试签名时直接 `install`。读取顺序是 `signed_ipa → ipa`。命令会按所选设备检查签名权限和描述文件，若配置了 `binary` 也会比对主程序 UUID。分块上传后才请求安装，默认保留原 App，不会主动卸载来腾位置。安装相同 ID 仍可能更新现有 App，请先备份重要数据。静态预检无法代替系统最终验签。`--allow-adhoc` 只适用于本地结构检查。若 `rcodesign` 报 PFX 密码错误，先在本机核对密码文件和 P12 导出工具的兼容性。不要把密码或证书发到聊天或仓库。
+原包已具备调试签名时直接 `debug install`。命令会按所选设备检查签名权限和描述文件，配置了 `binary` 时会比对 iPhoneOS arm64 主程序的 UUID。权限数据损坏或截断时无法确认调试授权，安装会停止。若包中缺少构建号，只有显式要求 `build_number` 时才因缺少该字段而拒绝安装。
+
+`debug install` 不主动卸载。安装相同 ID 仍可能更新现有 App，请先备份重要数据。
+
+> **注意，`--clean` 会删除目标应用及沙盒。** 如果旧脚本同时传了 `--no-verify --clean`，升级后会真正执行卸载。要保留数据，请移除 `--clean`。Rust 设备桥在上传前卸载，Python 设备桥在 IPA 上传校验后卸载。后续安装失败无法自动恢复原数据。
+
+低层命令 `device install` 和 `device redeploy` 仅在显式清装时卸载。`--no-verify` 跳过签名预检，仍需直接提供一个 `.ipa` 文件或 `.app` 目录来确定唯一目标。`redeploy` 在停止进程前核对显式 Bundle ID，安装前再次确认包内 ID 一致。设备查询或卸载失败时停止。首次安装返回 `clean_reinstall=false`，成功卸载再安装才为 `true`。
+
+静态预检无法代替系统最终验签。`--allow-adhoc` 只适用于本地结构检查。若 `rcodesign` 报 PFX 密码错误，先在本机核对密码文件和 P12 导出工具的兼容性。不要把密码或证书发到聊天或仓库。
 
 仅保留描述文件允许且项目需要的能力。改 ID 或移除推送、App Groups、钥匙串共享等能力会影响对应功能。内嵌 framework 和 dylib 需要与主 App 一起重签。Ad hoc 本地签名不能为普通 iPhone 提供开发授权。
 

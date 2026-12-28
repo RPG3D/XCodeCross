@@ -1,16 +1,22 @@
 """Exercise resource and IPA transfers without Apple services or device dependencies."""
 
+import asyncio
 import hashlib
+import plistlib
 import sys
 import unittest
-from contextlib import asynccontextmanager
+import zipfile
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/xcross-deploy"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/xcross-cli"))
 
+import xcross
+from xcross_device import bundle_runner
 from xcross_device import resource_sync as sync  # noqa: E402
 from xcross_device import session  # noqa: E402
 from xcross_device.errors import XCrossDeviceError  # noqa: E402
@@ -86,6 +92,34 @@ class FakeAFC:
     async def rm_single(self, name, force=False):
         self.removed.append(name)
         return self.files.pop(name, None) is not None
+
+
+class ContainerLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exit_afc_context_before_lockdown_on_success_error_and_cancellation(self):
+        for error in (None, ConnectionError, asyncio.CancelledError):
+            with self.subTest(error=error):
+                service = AsyncMock()
+                service.__aenter__.return_value = service
+                create = AsyncMock(return_value=service)
+                module = SimpleNamespace(HouseArrestService=SimpleNamespace(create=create))
+                device = SimpleNamespace(close=AsyncMock())
+
+                async def exit_service(*args):
+                    device.close.assert_not_awaited()
+
+                service.__aexit__.side_effect = exit_service
+                with (
+                    patch.object(session, "open_lockdown", AsyncMock(return_value=device)),
+                    patch.dict(sys.modules, {"pymobiledevice3.services.house_arrest": module}),
+                    self.assertRaises(error) if error else nullcontext(),
+                ):
+                    async with sync._container("org.example.game", "device") as afc:
+                        self.assertIs(afc, service)
+                        if error:
+                            raise error()
+                create.assert_awaited_once_with(device, bundle_id="org.example.game", documents_only=False)
+                service.__aexit__.assert_awaited_once_with(error, ANY, ANY)
+                device.close.assert_awaited_once()
 
 
 class ResourceSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -276,15 +310,22 @@ class InstallUploadTests(unittest.IsolatedAsyncioTestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.ipa = Path(temp.name) / "App to install.IPA"
-        self.ipa.write_bytes(b"12345678")
+        info = {"CFBundleIdentifier": "org.example.sample", "CFBundleExecutable": "Example"}
+        with zipfile.ZipFile(self.ipa, "w") as archive:
+            archive.writestr("Payload/Example.app/Info.plist", plistlib.dumps(info))
+            archive.writestr("Payload/Example.app/Example", b"binary")
+            archive.writestr("Payload/Example.app/embedded.mobileprovision", b"not a profile")
+        self.data = self.ipa.read_bytes()
         self.afc = FakeAFC()
         self.afc.dirs.add("/PublicStaging")
         self.unrelated = self.staging + "/unrelated.ipa"
         self.afc.files[self.unrelated] = b"other"
         self.proxy = AsyncMock()
+        self.proxy.get_apps.return_value = {"org.example.sample": {"CFBundleIdentifier": "org.example.sample"}}
         self.device = SimpleNamespace(udid="test-phone", close=AsyncMock())
         self.enterContext(patch.object(session, "open_lockdown", AsyncMock(return_value=self.device)))
-        self.enterContext(patch.object(sync, "_CHUNK", 3))
+        self.chunk = len(self.data) // 3 + 1
+        self.enterContext(patch.object(sync, "_CHUNK", self.chunk))
         self.inspect = self.enterContext(patch.object(session, "inspect_ipa_or_app"))
         self.inspect.return_value = {"installable": True, "bundle_id": "org.example.sample"}
         self.afc_factory = MagicMock()
@@ -314,7 +355,7 @@ class InstallUploadTests(unittest.IsolatedAsyncioTestCase):
     async def test_verified_stream_and_clean_install(self):
         async def install(command, options, handler, name):
             self.assertEqual((command, options), ("Install", {}))
-            self.assertEqual(self.afc.files[name], b"12345678")
+            self.assertEqual(self.afc.files[name], self.data)
             self.assertFalse(self.afc.opened)
             self.proxy.uninstall.assert_awaited_once_with("org.example.sample")
             handler(100)
@@ -323,11 +364,138 @@ class InstallUploadTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected whole-file read")):
             result = await session.install_app(self.ipa, clean=True)
         self.assertTrue(result["installed"])
+        self.assertTrue(result["clean_reinstall"])
         self.inspect.assert_called_once_with(self.ipa, target_udid=self.device.udid)
-        self.assertEqual(self.afc.writes, [3, 3, 2])
+        self.assertEqual(self.afc.writes, [self.chunk, self.chunk, len(self.data) - 2 * self.chunk])
         self.proxy.install_from_local.assert_not_awaited()
         self.assert_clean()
         self.proxy.send_package.assert_awaited_once_with("Install", {}, ANY, self.afc.removed[0])
+
+    async def test_clean_without_verifying_reads_only_the_target_identity(self):
+        result = await session.install_app(self.ipa, verify=False, clean=True)
+        self.inspect.assert_not_called()
+        self.proxy.get_apps.assert_awaited_once_with(
+            application_type="User", bundle_identifiers=["org.example.sample"],
+        )
+        self.proxy.uninstall.assert_awaited_once_with("org.example.sample")
+        self.proxy.send_package.assert_awaited_once()
+        self.assertEqual(result["bundle_id"], "org.example.sample")
+        self.assertTrue(result["clean_reinstall"])
+        self.assertIsNone(result["inspection"])
+        self.assert_clean()
+
+    async def test_clean_app_directory_without_existing_target_is_a_first_install(self):
+        app = self.ipa.parent / "Example.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "org.example.sample", "CFBundleExecutable": "Example",
+        }))
+        (app / "Example").write_bytes(b"binary")
+        self.proxy.get_apps.return_value = {"org.example.another": {}}
+        result = await session.install_app(app, verify=False, clean=True)
+        self.assertEqual(result["bundle_id"], "org.example.sample")
+        self.assertFalse(result["clean_reinstall"])
+        self.proxy.uninstall.assert_not_awaited()
+        self.proxy.install_from_local.assert_awaited_once_with(app, handler=ANY)
+
+    async def test_clean_refuses_ambiguous_or_invalid_unverified_package(self):
+        for names, identifier, executable in (
+            (["One", "Two"], "org.example.sample", True),
+            (["One"], "../bad", True),
+            (["One"], "", True),
+            (["One"], "org.example.sample", False),
+        ):
+            with self.subTest(names=names, identifier=identifier, executable=executable):
+                with zipfile.ZipFile(self.ipa, "w") as archive:
+                    for name in names:
+                        archive.writestr(f"Payload/{name}.app/Info.plist", plistlib.dumps({
+                            "CFBundleIdentifier": identifier, "CFBundleExecutable": name,
+                        }))
+                        if executable:
+                            archive.writestr(f"Payload/{name}.app/{name}", b"binary")
+                with self.assertRaises(XCrossDeviceError):
+                    await session.install_app(self.ipa, verify=False, clean=True)
+        self.proxy.uninstall.assert_not_awaited()
+        self.proxy.send_package.assert_not_awaited()
+        self.afc_factory.assert_not_called()
+
+    async def test_redeploy_clean_conflict_stops_before_device_or_run_directory(self):
+        out = self.ipa.parent / "run"
+        with (
+            patch.object(bundle_runner, "inspect_ipa_or_app", return_value={"bundle_id": "org.example.sample"}),
+            patch.object(bundle_runner, "get_device_info", side_effect=AssertionError("unexpected device call")) as device,
+            patch.object(bundle_runner, "kill_process") as kill,
+        ):
+            for verify in (True, False):
+                with self.assertRaisesRegex(XCrossDeviceError, "Bundle ID"):
+                    await bundle_runner.run_redeploy_bundle(
+                        self.ipa, "org.example.other", clean=True, verify=verify, out_dir=out,
+                    )
+            device.assert_not_called()
+            kill.assert_not_called()
+            self.assertFalse(out.exists())
+
+    async def test_redeploy_clean_rechecks_identity_if_package_changed(self):
+        async def replace_ipa(*args, **kwargs):
+            with zipfile.ZipFile(self.ipa, "w") as archive:
+                archive.writestr("Payload/Example.app/Info.plist", plistlib.dumps({
+                    "CFBundleIdentifier": "org.example.different", "CFBundleExecutable": "Example",
+                }))
+                archive.writestr("Payload/Example.app/Example", b"binary")
+
+        with (
+            patch.object(bundle_runner, "get_device_info", return_value={"udid": "device"}),
+            patch.object(bundle_runner, "kill_process", side_effect=replace_ipa) as kill,
+            patch.object(bundle_runner, "crash_list", side_effect=AssertionError("unexpected crash list")),
+            patch.object(bundle_runner, "collect_syslog"),
+            patch.object(bundle_runner, "launch_app", side_effect=AssertionError("unexpected launch")),
+            self.assertRaisesRegex(XCrossDeviceError, "Bundle ID"),
+        ):
+            await bundle_runner.run_redeploy_bundle(
+                self.ipa, None, clean=True, verify=False, out_dir=self.ipa.parent / "run",
+            )
+        kill.assert_awaited_once_with("org.example.sample", udid="device")
+        self.proxy.uninstall.assert_not_awaited()
+        self.proxy.send_package.assert_not_awaited()
+        self.afc_factory.assert_not_called()
+
+    async def test_install_frontend_respects_explicit_clean_target(self):
+        opts = xcross.build_parser().parse_args([
+            "install", "ios-device", "--action", "install", "--ipa", str(self.ipa),
+            "--bundle-id", "org.example.other", "--clean", "--no-verify", "--json",
+        ])
+        with (
+            patch.object(xcross, "_run_proc", side_effect=AssertionError("unexpected USB bridge")),
+            patch.object(xcross, "_emit", return_value=1) as emit,
+        ):
+            self.assertNotEqual(xcross.cmd_install_ios_device(opts), 0)
+            self.assertIn("Bundle ID", emit.call_args.args[0]["error"])
+
+    async def test_clean_does_not_install_if_lookup_or_uninstall_fails(self):
+        for method in ("get_apps", "uninstall"):
+            with self.subTest(method=method):
+                self.afc.removed.clear()
+                with patch.object(self.proxy, method, AsyncMock(side_effect=OSError("transport disconnected"))):
+                    with self.assertRaisesRegex(XCrossDeviceError, "transport disconnected"):
+                        await session.install_app(self.ipa, clean=True)
+                self.proxy.send_package.assert_not_awaited()
+                self.assert_clean()
+
+    async def test_clean_rejects_wrong_container_or_mismatched_identity_before_removal(self):
+        parent = self.ipa.parent / "Payload"
+        (parent / "Example.app").mkdir(parents=True)
+        with self.assertRaises(XCrossDeviceError):
+            await session.install_app(parent, clean=True)
+        self.inspect.return_value["bundle_id"] = "org.example.different"
+        with self.assertRaises(XCrossDeviceError):
+            await session.install_app(self.ipa, clean=True)
+        with zipfile.ZipFile(self.ipa, "a") as archive:
+            archive.writestr("Payload/Other.bundle/Info.plist", b"carrier")
+        with self.assertRaises(XCrossDeviceError):
+            await session.install_app(self.ipa, verify=False, clean=True)
+        self.proxy.uninstall.assert_not_awaited()
+        self.proxy.get_apps.assert_not_awaited()
+        self.afc_factory.assert_not_called()
 
     async def test_corrupted_or_interrupted_upload_keeps_previous_app(self):
         for failure in ("corrupt", "disconnect"):

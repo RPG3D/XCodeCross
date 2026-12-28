@@ -1051,6 +1051,14 @@ def cmd_install_ios_device(args: argparse.Namespace) -> int:
             return _emit({"ok": False, "command": f"xcross install ios-device {action}", "error": "--ipa is required"}, args.json)
         if action == "install":
             if args.clean:
+                if args.bundle_id is not None:
+                    from xcross_device.errors import XCrossDeviceError
+                    from xcross_device.session import checked_clean_target
+
+                    try:
+                        checked_clean_target(args.ipa, args.bundle_id)
+                    except XCrossDeviceError as exc:
+                        return _emit({"command": "xcross install ios-device install", **exc.to_dict()}, args.json)
                 cmd.append("--clean")
             if args.no_verify:
                 cmd.append("--no-verify")
@@ -1766,7 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_id.add_argument("--udid", default=None)
     p_id.add_argument("--out-dir", type=Path, default=None)
     p_id.add_argument("--duration", type=int, default=None)
-    p_id.add_argument("--clean", action="store_true")
+    p_id.add_argument("--clean", action="store_true", help="Uninstall the target and delete its sandbox before installation")
     p_id.add_argument("--no-verify", action="store_true")
     p_id.add_argument("--auto-setup", action="store_true")
     p_id.add_argument("--extra", nargs="*", default=[])
