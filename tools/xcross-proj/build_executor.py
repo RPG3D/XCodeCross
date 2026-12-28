@@ -36,7 +36,7 @@ for _p in (str(_TOOLS_DIR), str(_PROJ_DIR), str(_PACK_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from xcross_core.profile import detect_xcross_root
+from xcross_core.profile import detect_xcross_root  # noqa: E402
 
 
 def _ninja_esc(s: str) -> str:
@@ -134,6 +134,8 @@ def _build_compile_cmd(
     opt = str(target.get("opt_level", "2")).strip()
     if opt:
         cmd.append(f"-O{opt}" if not opt.startswith("-O") else opt)
+    if target.get("debug_info"):
+        cmd.append("-g")
 
     if is_cxx:
         cxx_std = target.get("cxx_std", "gnu++20")
@@ -172,6 +174,22 @@ def _build_compile_cmd(
     return cmd
 
 
+def _link_with_objects(prefix: list[str], objects: list[Path], suffix: list[str]) -> list[str]:
+    cmd = [*prefix, *map(str, objects), *suffix]
+    # CreateProcessW allows 32,767 UTF-16 units. Leave room for driver-added SDK flags.
+    if not objects or len(subprocess.list2cmdline(cmd).encode("utf-16-le")) < 30_000 * 2:
+        return cmd
+
+    # Both executors place objects together under the target's per-arch build directory.
+    # A changed list must also change the link command for Ninja and .cmdhash stamps.
+    data = "".join(f'"{obj.as_posix()}"\n' for obj in objects).encode("utf-8")
+    rsp = objects[0].parent / f"objects-{hashlib.sha256(data).hexdigest()[:16]}.rsp"
+    if not rsp.is_file() or rsp.read_bytes() != data:
+        rsp.parent.mkdir(parents=True, exist_ok=True)
+        rsp.write_bytes(data)
+    return [*prefix, f"@{rsp}", *suffix]
+
+
 def _build_link_cmd(
     bin_dir: Path,
     profile_name: str,
@@ -184,7 +202,7 @@ def _build_link_cmd(
     kind = target["kind"]
     if kind == "static_library":
         libtool = bin_dir / "xcross-libtool.exe"
-        return [str(libtool), "-static", "-o", str(out_bin)] + [str(o) for o in obj_files]
+        return _link_with_objects([str(libtool), "-static", "-o", str(out_bin)], obj_files, [])
 
     ld_tool = bin_dir / "xcross-ld.exe"
     cmd: list[str] = [
@@ -220,17 +238,16 @@ def _build_link_cmd(
         cmd.extend(["-L", libp])
 
     # Object files MUST precede static libraries for ld64.lld archive resolution!
-    cmd.extend(str(o) for o in obj_files)
-    cmd.extend(target.get("local_libs", []))
+    suffix = list(target.get("local_libs", []))
 
     for fw in target.get("system_frameworks", []):
-        cmd.extend(["-framework", fw])
+        suffix.extend(["-framework", fw])
     for lib in target.get("system_libs", []):
-        cmd.append(f"-l{lib}")
+        suffix.append(f"-l{lib}")
 
-    cmd.extend(target.get("other_ldflags", []))
-    cmd.extend(["-o", str(out_bin)])
-    return cmd
+    suffix.extend(target.get("other_ldflags", []))
+    suffix.extend(["-o", str(out_bin)])
+    return _link_with_objects(cmd, obj_files, suffix)
 
 
 def _assemble_framework_bundle(
@@ -291,7 +308,7 @@ def emit_build_ninja(plan: dict[str, Any], xcross_root: Path) -> Path:
     build_dir.mkdir(parents=True, exist_ok=True)
     ninja_path = build_dir / "build.ninja"
     bin_dir = xcross_root / "bin"
-    profile_name = plan["profile"]["name"]
+    profile_name = plan["profile"].get("ref") or plan["profile"]["name"]
     platform_key = plan["platform"]
 
     lines: list[str] = [
@@ -394,7 +411,7 @@ def execute_build_plan(
     pack_script = root / "tools" / "xcross-pack" / "xcross_pack.py"
     tpl_dir = root / "templates" / "ios-minimal"
 
-    profile_name = plan["profile"]["name"]
+    profile_name = plan["profile"].get("ref") or plan["profile"]["name"]
     platform_key = plan["platform"]
     build_dir = Path(plan["build_dir"])
     build_dir.mkdir(parents=True, exist_ok=True)

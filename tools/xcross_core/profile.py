@@ -59,6 +59,7 @@ class XcodeProfile:
     darwin_rt_dir: Path
     sdks: dict[str, SdkMeta] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
+    source: Path | None = None
 
     def sdk_for(self, platform: str) -> SdkMeta:
         key = normalize_platform_key(platform)
@@ -175,10 +176,12 @@ def load_profile(
             selected_json = (cand_path / "profile.json").resolve()
         elif (profiles_dir / ref / "profile.json").exists():
             selected_json = (profiles_dir / ref / "profile.json").resolve()
-        else:
+        elif ref != "legacy-sdks":
             raise FileNotFoundError(f"Xcode profile not found: {ref} (searched {profiles_dir})")
 
-    if selected_json is None:
+    # Build plans pass this synthesized name back to the packager. Keep the
+    # original SDK selection even when another profile has since become active.
+    if selected_json is None and not ref:
         active_file = profiles_dir / "active.json"
         if active_file.exists():
             try:
@@ -188,7 +191,7 @@ def load_profile(
             except Exception:
                 pass
 
-    if selected_json is None and profiles_dir.exists():
+    if selected_json is None and not ref and profiles_dir.exists():
         found = sorted(profiles_dir.glob("*/profile.json"), reverse=True)
         if found:
             selected_json = found[0].resolve()
@@ -235,6 +238,7 @@ def load_profile(
             darwin_rt_dir=rt_dir,
             sdks=sdks,
             raw=data,
+            source=selected_json,
         )
 
     # Legacy fallback: synthesize profile dynamically from <root>/sdks

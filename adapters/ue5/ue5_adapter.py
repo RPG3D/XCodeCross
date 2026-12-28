@@ -15,11 +15,18 @@ import sys
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from adapters.ue5.ue_build import build_env, ubt_command
+else:
+    from ue_build import build_env, ubt_command
+
 
 def detect_ue5_uproject(pbxproj: Path, legacy_target: dict[str, Any]) -> Path | None:
     args_str = str(legacy_target.get("build_arguments_string", ""))
-    m = re.search(r'([A-Za-z]:\\[^"\r\n]+\.uproject|/[^"\r\n]+\.uproject)', args_str)
-    if m and Path(m.group(1)).exists():
+    m = re.search(r'-project\s*=\s*"?([^"\r\n]+?\.uproject)\b', args_str, re.I)
+    if not m:
+        m = re.search(r'((?:[A-Za-z]:[\\/]|\\\\|/)[^"\r\n]+?\.uproject)\b', args_str, re.I)
+    if m and Path(m.group(1)).is_file():
         return Path(m.group(1)).resolve()
     text = pbxproj.read_text(encoding="utf-8", errors="ignore")
     m_ref = re.search(r'path\s*=\s*"?([^";\r\n]+\.uproject)"?;', text)
@@ -31,15 +38,12 @@ def detect_ue5_uproject(pbxproj: Path, legacy_target: dict[str, Any]) -> Path | 
 
 
 def find_ue_root(explicit: Path | None) -> Path:
-    if explicit and explicit.exists():
-        return explicit
-    env_ue = os.environ.get("UE_ROOT") or os.environ.get("XCROSS_UE_ROOT")
-    if env_ue and Path(env_ue).exists():
-        return Path(env_ue)
-    default_ue = Path(r"D:\UE\UnrealEngineSourceCode")
-    if default_ue.exists():
-        return default_ue
-    raise FileNotFoundError("UE root not found. Pass --ue-root or set UE_ROOT.")
+    root = explicit or os.environ.get("UE_ROOT") or os.environ.get("XCROSS_UE_ROOT")
+    if not root:
+        raise FileNotFoundError("Pass --ue-root or set UE_ROOT or XCROSS_UE_ROOT.")
+    if not Path(root).is_dir():
+        raise FileNotFoundError(f"Unreal Engine root not found: {root}")
+    return Path(root).resolve()
 
 
 def build_and_pack_ue5_legacy_target(
@@ -49,7 +53,7 @@ def build_and_pack_ue5_legacy_target(
     configuration: str,
     sdk: str,
     xcross_root: Path,
-    profile_name: str,
+    profile_name: str | None,
     ue_root_opt: Path | None = None,
     out_dir_opt: Path | None = None,
     ipa_out_opt: Path | None = None,
@@ -60,6 +64,9 @@ def build_and_pack_ue5_legacy_target(
     mobileprovision: Path | None = None,
     max_jobs: int = 12,
     skip_compile: bool = False,
+    no_pack: bool = False,
+    no_sign: bool = False,
+    force_debug_info: bool = False,
 ) -> int:
     settings = legacy_target.get("settings") or {}
     target_name = settings.get("UE_BUILD_TARGET_NAME") or legacy_target.get("name") or pbxproj.parent.stem
@@ -75,20 +82,11 @@ def build_and_pack_ue5_legacy_target(
     if not bundle_id:
         bundle_id = f"com.xcross.{target_name.lower()}"
 
-    ue_root = find_ue_root(ue_root_opt)
-    dotnet = ue_root / "Engine" / "Binaries" / "ThirdParty" / "DotNet" / "8.0.300" / "win-x64" / "dotnet.exe"
-    ubt = ue_root / "Engine" / "Binaries" / "DotNET" / "UnrealBuildTool" / "UnrealBuildTool.dll"
-    arch_flag = "iossimulator" if sdk == "iphonesimulator" else "arm64"
-
-    env = os.environ.copy()
-    env["XCROSS_ROOT"] = str(xcross_root)
-    env["XCROSS_PROFILE"] = profile_name
-    env["XCROSS_LOCAL_IOS"] = "1"
-
+    env = {**os.environ, **build_env(xcross_root, profile_name)}
     if not skip_compile:
+        arch_flag = "iossimulator" if sdk == "iphonesimulator" else "arm64"
         cmd = [
-            str(dotnet),
-            str(ubt),
+            *ubt_command(find_ue_root(ue_root_opt)),
             target_name,
             "IOS",
             configuration,
@@ -97,16 +95,18 @@ def build_and_pack_ue5_legacy_target(
             "-NoUBA",
             f"-MaxParallelActions={max_jobs}",
         ]
+        if force_debug_info:
+            cmd.append("-ForceDebugInfo")
         print(f"[ue5-adapter] {' '.join(cmd)}")
         subprocess.run(cmd, env=env, check=True)
 
+    if no_pack:
+        return 0
+
     bin_dir = uproject.parent / "Binaries" / "IOS"
-    suffix = "" if configuration == "Development" else f"-IOS-{configuration}"
-    candidates = [
-        bin_dir / f"{target_name}{suffix}",
-        bin_dir / f"{target_name}-IOS-{configuration}",
-        bin_dir / target_name,
-    ]
+    candidates = [bin_dir / f"{target_name}-IOS-{configuration}"]
+    if configuration.lower() == "development":
+        candidates.insert(0, bin_dir / target_name)
     binary = next((c for c in candidates if c.exists() and c.is_file()), None)
     if not binary:
         raise FileNotFoundError(f"Compiled UE5 binary not found in {bin_dir}: tried {[c.name for c in candidates]}")
@@ -126,20 +126,24 @@ def build_and_pack_ue5_legacy_target(
         "--ipa-out", str(ipa_out),
         "--min-ios", min_ios,
         "--platform", sdk,
-        "--profile", profile_name,
     ]
+    if profile_name:
+        pack_cmd.extend(["--profile", profile_name])
     if tpl_dir.exists():
         pack_cmd.extend(["--template-dir", str(tpl_dir)])
     for res in (resources or []):
         pack_cmd.extend(["--resource", str(res)])
-    if mobileprovision:
-        pack_cmd.extend(["--mobileprovision", str(mobileprovision)])
-    if p12_file:
-        pack_cmd.extend(["--p12-file", str(p12_file)])
-        if p12_password_file:
-            pack_cmd.extend(["--p12-password-file", str(p12_password_file)])
+    if no_sign:
+        pack_cmd.append("--no-sign")
     else:
-        pack_cmd.append("--adhoc")
+        if mobileprovision:
+            pack_cmd.extend(["--mobileprovision", str(mobileprovision)])
+        if p12_file:
+            pack_cmd.extend(["--p12-file", str(p12_file)])
+            if p12_password_file:
+                pack_cmd.extend(["--p12-password-file", str(p12_password_file)])
+        else:
+            pack_cmd.append("--adhoc")
 
     print(f"[ue5-adapter] {' '.join(pack_cmd)}")
     subprocess.run(pack_cmd, env=env, check=True)

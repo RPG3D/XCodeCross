@@ -180,6 +180,7 @@ class BuildSettingsResolver:
     def __init__(self, layers: list[list[SettingEntry]], context: dict[str, str]) -> None:
         self.context = {k.lower(): v for k, v in context.items()}
         self.merged: dict[str, str] = {}
+        self._arrays: set[str] = set()
         for layer in layers:
             self._apply_layer(layer)
 
@@ -199,6 +200,10 @@ class BuildSettingsResolver:
                 if "$(inherited)" in cur_str or "${inherited}" in cur_str:
                     cur_str = cur_str.replace("$(inherited)", prev).replace("${inherited}", prev)
                 self.merged[key] = cur_str.strip()
+                if isinstance(ent.value, list):
+                    self._arrays.add(key)
+                else:
+                    self._arrays.discard(key)
 
     def get(self, key: str, default: str = "") -> str:
         if key not in self.merged:
@@ -228,15 +233,34 @@ class BuildSettingsResolver:
         return expanded
 
     def as_list(self, key: str) -> list[str]:
-        val = self.get(key, "").strip()
+        return self._list_tokens(key, key.endswith("_SEARCH_PATHS"), ())
+
+    def _list_tokens(self, key: str, paths: bool, parents: tuple[str, ...]) -> list[str]:
+        # A single $(PROJECT_DIR)/Core token can expand into a directory with
+        # spaces. Preserve that boundary without changing ARCHS or flag lists.
+        if key in parents:
+            raise ValueError(f"Recursive search path setting: {key}")
+        val = (self.merged.get(key, "") if paths else self.get(key, "")).strip()
         if not val:
             return []
+        if paths:
+            # Avoid shlex treating Windows separators as escapes. Keep Xcode's
+            # backslash-escaped spaces and quoted strings intact.
+            val = re.sub(r"""\\(?=[^\s"'])""", "/", val)
         try:
-            # posix=True handles quoted paths with spaces while keeping Windows paths safe
-            # Normalize unescaped backslashes carefully when splitting
             tokens = shlex.split(val, posix=True)
         except ValueError:
             tokens = val.split()
+        if paths:
+            expanded = []
+            for token in tokens:
+                ref = _VAR_REF_RE.fullmatch(token)
+                name = (ref[1] or ref[2]) if ref else ""
+                if name in self._arrays or (name.endswith("_PATHS") and name in self.merged):
+                    expanded.extend(self._list_tokens(name, True, (*parents, key)))
+                else:
+                    expanded.append(self.expand(token))
+            tokens = expanded
         return [t for t in tokens if t and t != "$(inherited)" and t != "${inherited}"]
 
     def as_bool(self, key: str, default: bool = False) -> bool:
