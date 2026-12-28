@@ -40,6 +40,7 @@ PRODUCT_TYPE_MAP = {
     "com.apple.product-type.library.dynamic": "dynamic_library",
     "com.apple.product-type.framework": "framework",
     "com.apple.product-type.bundle.unit-test": "bundle",
+    "com.apple.product-type.metal-library": "metal_library",
 }
 
 
@@ -426,6 +427,29 @@ class PbxProjectGraph:
 
         return compile_units, resources, link_paths
 
+    def _project_header_dirs(self, sdk_root: Path, built_products_dir: Path) -> list[str]:
+        cached = getattr(self, "_project_header_dirs_cache", None)
+        if cached is not None:
+            return cached
+        root = self.project_dir.resolve()
+        dirs: list[str] = []
+        for oid, node in self.objects.items():
+            if node.get("isa") != "PBXFileReference":
+                continue
+            if Path(str(node.get("path") or "")).suffix.lower() not in HEADER_EXTS:
+                continue
+            try:
+                p = self.resolve_node_path(oid, sdk_root, built_products_dir).resolve()
+                p.relative_to(root)
+            except (OSError, ValueError):
+                continue
+            if p.parent.is_dir():
+                s = str(p.parent)
+                if s not in dirs:
+                    dirs.append(s)
+        self._project_header_dirs_cache = dirs
+        return dirs
+
     def generate_build_plan(
         self,
         target_name: str | None = None,
@@ -696,6 +720,9 @@ class PbxProjectGraph:
                 return out
 
             header_paths = _clean_paths(bs.as_list("HEADER_SEARCH_PATHS") + bs.as_list("USER_HEADER_SEARCH_PATHS"))
+            for hp in self._project_header_dirs(sdk_meta.path, built_products_dir):
+                if hp not in header_paths:
+                    header_paths.append(hp)
             for ep in extra_header_paths:
                 if ep not in header_paths:
                     header_paths.append(ep)
@@ -737,6 +764,7 @@ class PbxProjectGraph:
                 "c_std": bs.get("GCC_C_LANGUAGE_STANDARD", "gnu11"),
                 "cxx_std": bs.get("CLANG_CXX_LANGUAGE_STANDARD", "gnu++20"),
                 "enable_arc": bs.as_bool("CLANG_ENABLE_OBJC_ARC", True),
+                "enable_modules": bs.as_bool("CLANG_ENABLE_MODULES", False),
                 "debug_info": bs.as_bool("GCC_GENERATE_DEBUGGING_SYMBOLS", configuration.lower() == "debug"),
                 "opt_level": bs.get("GCC_OPTIMIZATION_LEVEL", "0" if configuration.lower() == "debug" else "2"),
                 "other_cflags": bs.as_list("OTHER_CFLAGS"),

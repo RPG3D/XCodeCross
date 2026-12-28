@@ -149,6 +149,9 @@ def _build_compile_cmd(
     if is_objc and target.get("enable_arc", True):
         cmd.append("-fobjc-arc")
 
+    if target.get("enable_modules"):
+        cmd.append("-fmodules")
+
     if target["kind"] in ("dynamic_library", "framework"):
         cmd.append("-fPIC")
 
@@ -330,7 +333,7 @@ def emit_build_ninja(plan: dict[str, Any], xcross_root: Path) -> Path:
     ]
 
     for t in plan["targets"]:
-        if t.get("kind") in ("legacy", "aggregate"):
+        if t.get("kind") in ("legacy", "aggregate", "metal_library"):
             continue
         archs = t["archs"]
         obj_root = Path(t["obj_dir"])
@@ -431,7 +434,7 @@ def execute_build_plan(
     for t in plan["targets"]:
         kind = t.get("kind", "")
         tname = t["name"]
-        if kind in ("legacy", "aggregate"):
+        if kind in ("legacy", "aggregate", "metal_library"):
             print(f"[plan] Skipping non-native target '{tname}' (kind={kind})")
             continue
 

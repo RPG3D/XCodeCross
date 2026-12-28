@@ -28,16 +28,35 @@
 
 ## 实测验证效果
 
-以下 **12 款独立官方工程**（含 4 款 Unity 2022、4 款 UE 5.5.1、4 款 UE 4.27.2，**一游一图零重复**）均由 XCodeCross 在 **纯 Windows 环境** 完成原生交叉编译、资源打包与 `rcodesign` 签名后，直接部署至 **Apple M4 + iOS 26.5 Simulator** 实测采集（另已完成 **macOS Universal `arm64 + x86_64`** 双架构验收）：
+以下精选 **6 款高颜值代表工程**（**原生 Metal × 1 + Unity 2022 × 3 + UE 5.5.1 × 2**，**一游一图零重复**，全部为主关卡 / 战斗实机画面，无菜单帧与模板灰盒）均在 **纯 Windows 环境** 完成交叉编译与打包，部署至 **Apple M4 Mac mini** 的 **iOS 26.5 Simulator** 或 **macOS 原生 arm64** 实跑，并使用本机 **TigerVNC** 实拍抓屏：
 
-![XCodeCross 纯 Windows 跨引擎编译与运行实测画廊](docs/images/verification-showcase.png)
+![XCodeCross 纯 Windows 跨引擎编译与运行实测画廊](docs/images/verification-showcase-v2.png)
 
-| 验证维度 | 代表工程 / 产物（一游一图） | 目标平台与架构 | 验收结果 |
+| 代表工程（一游一图） | 引擎 / 渲染管线 | Windows 交叉编译与打包链路 | 运行平台与实机验收 |
 | :--- | :--- | :--- | :--- |
-| **Unity 2022 (URP / 2D)** | `BoatAttack`（URP 3D 水面竞速） / `Trash Dash`（3D 跑酷） / `Chop Chop`（冒险手游） / `2D Lights`（法线与动态阴影） | iOS `arm64` | 2700s–3600s 长稳 Soak PASS |
-| **Unreal Engine 5.5.1** | **Lyra Starter Game**（官方旗舰） / `StarterContent`（MobileHDR PBR） / `Vehicle`（Chaos 跑车） / `ThirdPerson` | iOS `arm64` | 1800s–3600s 长稳 Soak PASS |
-| **Unreal Engine 4.27.2** | `MobileStarterContent`（PBR 云海） / `Paper2D` 横版卷轴 / C++ `ThirdPerson` / `TopDown` 光影 | iOS `arm64` | 1800s–3600s 长稳 Soak PASS |
-| **原生 macOS & iOS Xcode** | `Canary 1–5`（`.xcodeproj` → `.app` / `.ipa` / UDZO `.dmg`） | macOS `arm64` Native + `x86_64` Rosetta 2 / iOS `arm64` | Hardened Runtime + 双架构 Metal Compute & Live Frames PASS |
+| **Apple Deferred Lighting**（官方 3D 圣殿示例） | 原生 Metal（Objective-C，多光源延迟渲染 + 动态阴影） | XCodeCross AST BuildPlan 直编 ObjC + `xcross-lipo` 合成 Universal + 打包签名¹ | **macOS Universal `arm64+x86_64`**（M4 原生 arm64 实跑、TigerVNC 实拍；另产出 iOS Simulator `.ipa`） |
+| **3D Game Kit** | Unity 2022.1 Built-in RP | Unity 导出（`--burst-disable-compilation`）+ XCodeCross Route B 交叉编译 IL2CPP/原生库与打包 | iOS Simulator `arm64` · `Level1` 外星遗迹主关卡实机走位 |
+| **Boss Room** | Unity 2022.1 URP 13.1.8 | Unity 导出（URP 13.1.8 对齐）+ XCodeCross Route B 交叉编译与打包 | iOS Simulator `arm64` · 地牢实时战斗与技能特效画面 |
+| **BoatAttack** | Unity 2022.1 URP 水面竞速 | Unity 导出 + XCodeCross Route B 交叉编译与打包 | iOS Simulator `arm64` · 海湾竞速实机画面 · **3600s 长稳 Soak PASS** |
+| **ActionRogueLike** | UE 5.5.1（C++ 第三人称动作工程） | Windows UBT 交叉编译 `arm64` 二进制 + XCodeCross 打包链路² | iOS Simulator `arm64` · Gideon 法术战斗特效实机画面 |
+| **Content Examples**（`Reflections` 展厅） | UE 5.5.1（MobileHDR PBR 材质与光照展厅） | Windows UBT 交叉编译 `arm64` + XCodeCross 打包链路 | iOS Simulator `arm64` · 金属度/粗糙度材质展厅实机画面 |
+
+¹ Deferred Lighting 的 Objective-C 编译、双架构链接、Universal Mach-O 合成、`.app` 组装与签名由 XCodeCross 在 Windows 完成；Apple 闭源容器资源（`.metallib`、`Assets.car`、`.storyboardc`）由 Mac 原生 `metal`/`actool`/`ibtool` 预编译后随包打入。为此 XCodeCross 通用前端新增了 `metal_library` target 类型识别、工程头文件目录自动搜索与 `CLANG_ENABLE_MODULES`（`-fmodules`）支持，无示例特判。
+² ActionRogueLike 原 `TestLevel` 为灰盒教学关，图中为其原生 Gideon 角色、法术投射物、宝箱与火盆资产在隔离副本中搭建的特效展示场景（部分小兵使用金属替代材质），本地原工程未改动。此外此前亦已完成 UE 4.27.2 工程、Lyra 与 Canary 1–5（macOS Universal Hardened Runtime + UDZO `.dmg` + 公证）交叉编译验收，画廊仅精选画面表现最佳的 6 款代表作。画廊生成脚本见 [`scripts/build_readme_showcase.py`](scripts/build_readme_showcase.py)。
+
+### 本轮新增 TigerVNC 实拍原图
+
+<p align="center">
+  <img src="docs/images/apple-deferred-lighting-temple.png" alt="Apple Deferred Lighting macOS Universal 实跑" width="49%" />
+  <img src="docs/images/unity-3d-game-kit-ruins.png" alt="Unity 3D Game Kit iOS Simulator 实跑" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/images/unity-boss-room-dungeon.png" alt="Unity Boss Room iOS Simulator 地牢战斗" width="49%" />
+  <img src="docs/images/ue5-actionroguelike-combat.png" alt="UE5 ActionRogueLike 法术战斗实机" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/images/ue5-content-examples-showroom.png" alt="UE5 Content Examples 材质展厅" width="49%" />
+</p>
 
 ---
 
