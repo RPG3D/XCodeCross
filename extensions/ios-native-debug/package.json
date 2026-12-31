@@ -1,0 +1,435 @@
+{
+  "name": "ios-native-debug",
+  "displayName": "iOS Native Debug · Unreal",
+  "publisher": "rpg3d",
+  "version": "0.2.1",
+  "description": "在 Windows 的 VS Code 里用 LLDB 调试 USB 连接的 iPhone 上的 Unreal 游戏。",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Debuggers"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onDebugResolve:ios-native",
+    "onDebugInitialConfigurations",
+    "onDebugDynamicConfigurations:ios-native"
+  ],
+  "scripts": {
+    "test": "node --test test/unreal.test.js test/checkout.test.js && python -I -B -m unittest discover -s test"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "iosNative.start",
+        "title": "启动或接管应用",
+        "category": "iOS Native",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "iosNative.attach",
+        "title": "附加到运行中的应用",
+        "category": "iOS Native",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "iosNative.select",
+        "title": "选择 USB 设备",
+        "category": "iOS Native",
+        "icon": "$(device-mobile)"
+      },
+      {
+        "command": "iosNative.app",
+        "title": "选择已安装的应用",
+        "category": "iOS Native",
+        "icon": "$(package)"
+      },
+      {
+        "command": "iosNative.check",
+        "title": "离线验证断点",
+        "category": "iOS Native",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "iosNative.symbols",
+        "title": "生成 dSYM",
+        "category": "iOS Native",
+        "icon": "$(symbol-file)"
+      },
+      {
+        "command": "iosNative.refresh",
+        "title": "刷新项目与设备",
+        "category": "iOS Native",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "iosNative.settings",
+        "title": "调试设置",
+        "category": "iOS Native",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "iosNative.project",
+        "title": "选择 Unreal 项目",
+        "category": "iOS Native",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "iosNative.clear",
+        "title": "恢复项目默认值",
+        "category": "iOS Native",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "iosNative.cursor",
+        "title": "验证光标所在行的 iOS 断点",
+        "category": "iOS Native",
+        "icon": "$(debug-breakpoint)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "iosNative",
+          "title": "iOS Native",
+          "icon": "media/ios.svg"
+        }
+      ]
+    },
+    "views": {
+      "iosNative": [
+        {
+          "id": "iosNative.targets",
+          "name": "Unreal · iOS 真机"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "iosNative.refresh",
+          "when": "view == iosNative.targets",
+          "group": "navigation@1"
+        },
+        {
+          "command": "iosNative.settings",
+          "when": "view == iosNative.targets",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "iosNative.cursor",
+          "when": "editorLangId == cpp || editorLangId == c || editorLangId == objective-c || editorLangId == objective-cpp",
+          "group": "debug@5"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "iOS Native Debug",
+      "properties": {
+        "iosNative.xcrossRoot": {
+          "type": "string",
+          "scope": "machine",
+          "description": "XCodeCross 仓库根目录。建议在用户设置中指定，供所有项目共用。"
+        },
+        "iosNative.ndkRoot": {
+          "type": "string",
+          "scope": "machine",
+          "description": "Android NDK 根目录（已验证 r29），使用内置 LLDB 和 Python 3.11。"
+        },
+        "iosNative.python": {
+          "type": "string",
+          "scope": "machine",
+          "description": "安装了 pymobiledevice3 的 Windows Python 路径"
+        },
+        "iosNative.engine": {
+          "type": "string",
+          "enum": [
+            "unreal"
+          ],
+          "default": "unreal",
+          "scope": "resource"
+        },
+        "iosNative.project": {
+          "type": "string",
+          "description": "Unreal .uproject 路径。留空时自动发现。",
+          "scope": "resource"
+        },
+        "iosNative.configuration": {
+          "type": "string",
+          "enum": [
+            "Development",
+            "DebugGame",
+            "Shipping"
+          ],
+          "default": "Development",
+          "scope": "resource"
+        },
+        "iosNative.program": {
+          "type": "string",
+          "description": "本机未加密 arm64 Mach-O 主程序",
+          "scope": "resource"
+        },
+        "iosNative.dsym": {
+          "type": "string",
+          "description": "匹配的 .dSYM 目录或 DWARF 文件。默认检测程序旁的 .dSYM。",
+          "scope": "resource"
+        },
+        "iosNative.sourceMap": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "编译时源目录 → 本地目录",
+          "default": {},
+          "scope": "resource"
+        },
+        "iosNative.udid": {
+          "type": "string",
+          "description": "USB 设备 UDID",
+          "scope": "machine"
+        },
+        "iosNative.bundleId": {
+          "type": "string",
+          "description": "已安装应用的完整 Bundle ID",
+          "scope": "resource"
+        },
+        "iosNative.deviceSupport": {
+          "type": "string",
+          "description": "可选的 LLDB DeviceSupport 符号缓存目录",
+          "scope": "resource"
+        },
+        "iosNative.frameworks": {
+          "type": "string",
+          "description": "可选的本地 Frameworks 目录",
+          "scope": "resource"
+        },
+        "iosNative.stopOnEntry": {
+          "type": "boolean",
+          "default": false,
+          "description": "附加完成后先暂停进程",
+          "scope": "resource"
+        },
+        "iosNative.launchArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "只传给新启动应用的参数",
+          "default": [],
+          "scope": "resource"
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "ios-native",
+        "label": "iOS Native · Unreal",
+        "languages": [
+          "cpp",
+          "c",
+          "objective-c",
+          "objective-cpp"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "engine": {
+                "type": "string",
+                "enum": [
+                  "unreal"
+                ],
+                "default": "unreal"
+              },
+              "project": {
+                "type": "string",
+                "description": "Unreal .uproject 路径。留空时自动发现。"
+              },
+              "configuration": {
+                "type": "string",
+                "enum": [
+                  "Development",
+                  "DebugGame",
+                  "Shipping"
+                ],
+                "default": "Development"
+              },
+              "program": {
+                "type": "string",
+                "description": "本机未加密 arm64 Mach-O 主程序"
+              },
+              "dsym": {
+                "type": "string",
+                "description": "匹配的 .dSYM 目录或 DWARF 文件。默认检测程序旁的 .dSYM。"
+              },
+              "sourceMap": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "编译时源目录 → 本地目录"
+              },
+              "udid": {
+                "type": "string",
+                "description": "USB 设备 UDID"
+              },
+              "bundleId": {
+                "type": "string",
+                "description": "已安装应用的完整 Bundle ID"
+              },
+              "deviceSupport": {
+                "type": "string",
+                "description": "可选的 LLDB DeviceSupport 符号缓存目录"
+              },
+              "frameworks": {
+                "type": "string",
+                "description": "可选的本地 Frameworks 目录"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "附加完成后先暂停进程"
+              },
+              "launchArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "只传给新启动应用的参数"
+              }
+            }
+          },
+          "attach": {
+            "properties": {
+              "engine": {
+                "type": "string",
+                "enum": [
+                  "unreal"
+                ],
+                "default": "unreal"
+              },
+              "project": {
+                "type": "string",
+                "description": "Unreal .uproject 路径。留空时自动发现。"
+              },
+              "configuration": {
+                "type": "string",
+                "enum": [
+                  "Development",
+                  "DebugGame",
+                  "Shipping"
+                ],
+                "default": "Development"
+              },
+              "program": {
+                "type": "string",
+                "description": "本机未加密 arm64 Mach-O 主程序"
+              },
+              "dsym": {
+                "type": "string",
+                "description": "匹配的 .dSYM 目录或 DWARF 文件。默认检测程序旁的 .dSYM。"
+              },
+              "sourceMap": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "编译时源目录 → 本地目录"
+              },
+              "udid": {
+                "type": "string",
+                "description": "USB 设备 UDID"
+              },
+              "bundleId": {
+                "type": "string",
+                "description": "已安装应用的完整 Bundle ID"
+              },
+              "deviceSupport": {
+                "type": "string",
+                "description": "可选的 LLDB DeviceSupport 符号缓存目录"
+              },
+              "frameworks": {
+                "type": "string",
+                "description": "可选的本地 Frameworks 目录"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "附加完成后先暂停进程"
+              },
+              "launchArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "只传给新启动应用的参数"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "ios-native",
+            "request": "launch",
+            "name": "iOS · Unreal 启动",
+            "engine": "unreal"
+          },
+          {
+            "type": "ios-native",
+            "request": "attach",
+            "name": "iOS · Unreal 附加",
+            "engine": "unreal"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "iOS · Unreal 启动",
+            "body": {
+              "type": "ios-native",
+              "request": "launch",
+              "name": "iOS · Unreal 启动",
+              "engine": "unreal"
+            }
+          },
+          {
+            "label": "iOS · Unreal 附加",
+            "body": {
+              "type": "ios-native",
+              "request": "attach",
+              "name": "iOS · Unreal 附加",
+              "engine": "unreal"
+            }
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "cpp"
+      },
+      {
+        "language": "c"
+      },
+      {
+        "language": "objective-c"
+      },
+      {
+        "language": "objective-cpp"
+      }
+    ]
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,15 @@
+--feature:System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported=false
+--feature:System.Reflection.Metadata.MetadataUpdater.IsSupported=false
+--feature:System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault=true
+--feature:System.Resources.ResourceManager.AllowCustomResourceTypes=false
+--feature:System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization=false
+--feature:System.Linq.Expressions.CanCompileToIL=false
+--feature:System.Linq.Enumerable.IsSizeOptimized=true
+--feature:System.Runtime.InteropServices.BuiltInComInterop.IsSupported=false
+--feature:System.StartupHookProvider.IsSupported=false
+--parallelism:12
+--Os
+--generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN
+--export-unmanaged-entrypoints
+--runtimeknob:RUNTIME_IDENTIFIER=ios-arm64
+--stacktracedata

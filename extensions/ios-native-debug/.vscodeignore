@@ -1,0 +1,8 @@
+test/**
+build.ps1
+node_modules/**
+**/__pycache__/**
+**/*.pyc
+**/*.vsix
+.vscodeignore
+.gitignore
