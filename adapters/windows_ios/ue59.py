@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import zipfile
 
 from common import ROOT, environment, linker, require
 from ue59_patch import overrides
@@ -13,6 +12,9 @@ from verify_ue import verify_game
 HERE = Path(__file__).resolve().parent
 WORK = ROOT / "out/ue59-local"
 DLL = WORK / "UBT/UnrealBuildTool.dll"
+SIDECAR_SOURCES = [HERE / name for name in (
+    "LocalIOSPlatformSDK.cs", "WindowsIOSFramework.cs", "ExtractIOSFrameworkMode.cs",
+)]
 
 
 def build_ubt(engine, sdk_version, ref_version):
@@ -28,7 +30,7 @@ def build_ubt(engine, sdk_version, ref_version):
     files = [generated.get(f, f) for f in ubt.rglob("*.cs")
              if not {"bin", "obj"}.intersection(f.relative_to(ubt).parts)]
     files.extend(engine.glob("Platforms/*/Source/Programs/UnrealBuildTool/**/*.cs"))
-    files += [WORK / "generated/WindowsCrossIOSToolChain.cs", HERE / "LocalIOSPlatformSDK.cs"]
+    files += [WORK / "generated/WindowsCrossIOSToolChain.cs", *SIDECAR_SOURCES]
     rsp = WORK / "ubt.rsp"
     args = ["-nologo", "-langversion:preview", "-target:exe", '-out:"UBT/UnrealBuildTool.dll"',
             "-unsafe", "-nullable:enable", "-define:NET10_0,NET10_0_OR_GREATER"]
@@ -59,7 +61,7 @@ def main():
     version = json.loads((engine / "Build/Build.version").read_text(encoding="utf-8-sig"))
     if (version["MajorVersion"], version["MinorVersion"], version["Changelist"]) != (5, 9, 61469031):
         parser.error("Only Launcher UE 5.9 CL 61469031 was tested. Review markers before porting.")
-    local_sources = [HERE / f for f in ("ue59.py", "ue59_patch.py", "LocalIOSPlatformSDK.cs")]
+    local_sources = [HERE / "ue59.py", HERE / "ue59_patch.py", *SIDECAR_SOURCES]
     local_sources.append(ROOT / "ue5-patch/UBT/WindowsCrossIOSToolChain.cs")
     if (not args.project or not DLL.is_file() or args.rebuild_tool or
             any(f.stat().st_mtime_ns > DLL.stat().st_mtime_ns for f in local_sources)):
@@ -73,13 +75,7 @@ def main():
     linker(env)
     require(ROOT / "bin/xcross-cxx.exe", ROOT / "bin/xcross-libtool.exe",
             engine / "Binaries/IOS/UnrealGame.target")
-    marketplace = engine / "Source/Runtime/IOS/MarketplaceKit/MarketplaceKitWrapper.embeddedframework.zip"
-    framework = WORK / "Frameworks/MarketplaceKitWrapper.embeddedframework"
-    with zipfile.ZipFile(marketplace) as archive:
-        archive.extractall(framework.parent)
-    require(framework / "MarketplaceKitWrapper.framework/MarketplaceKitWrapper")
-    env.update(XCROSS_LOCAL_IOS="1", XCROSS_UE_ROOT=str(engine.parent),
-               XCROSS_MARKETPLACE_DIR=str(framework))
+    env.update(XCROSS_LOCAL_IOS="1", XCROSS_UE_ROOT=str(engine.parent))
     cmd = ["dotnet", DLL, target, "IOS", "Development", f"-Project={project}",
            f"-RootDirectory={engine.parent}", "-architecture=arm64", "-NoUBA", "-NoHotReload",
            "-NoUBTMakefiles", "-SkipDeploy", f"-MaxParallelActions={args.jobs}",

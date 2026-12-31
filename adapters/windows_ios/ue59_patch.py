@@ -17,17 +17,34 @@ def adapt_toolchain(source):
     # Match the installed Apple engine's C++ mangling and calling convention.
     flags = 'Arguments.Add("-fpascal-strings");'
     source = replace_once(source, flags, flags + '\n\t\t\tArguments.Add("-fclang-abi-compat=4");')
-    # A copy-only embedded framework must not become a strong import.
-    loop = "foreach (UEBuildFramework Framework in LinkEnvironment.AdditionalFrameworks)"
-    source = replace_once(source, loop, loop.replace("AdditionalFrameworks", "AdditionalFrameworks.Where(f => f.bLinkFramework)"))
+    # The sidecar owns archive extraction and remaps UBT's framework paths to the project cache.
+    toolchain = "class WindowsCrossIOSToolChain : ClangToolChain"
+    source = replace_once(source, toolchain, "partial " + toolchain)
+    for env in ("CompileEnvironment", "LinkEnvironment"):
+        lookup = f"Framework.GetFrameworkDirectory({env}.Platform, {env}.Architecture, Logger)"
+        source = replace_once(source, lookup, f"LocalFrameworkDirectory(Framework, {env}.Platform, {env}.Architecture)")
+    loop = "foreach (UEBuildFramework Framework in LinkEnvironment.AdditionalFrameworks)\n\t\t\t{"
+    source = replace_once(source, loop, """LinkAction.PrerequisiteItems.UnionWith(FrameworkPrerequisites(LinkEnvironment.AdditionalFrameworks,
+                LinkEnvironment.Platform, LinkEnvironment.Architecture, Graph));
+            """ + loop + """
+                if (!Framework.bLinkFramework && !LinkEnvironment.WeakFrameworks.Contains(Framework.Name)
+                    && !LinkEnvironment.Frameworks.Contains(Framework.Name))
+                {
+                    continue;
+                }""")
+    # Copy + PublicWeakFrameworks needs a search path but must remain a weak import.
+    strong = 'LinkArgs.Add("-framework");\n\t\t\t\tLinkArgs.Add(Framework.Name);'
+    source = replace_once(source, strong, """if (Framework.bLinkFramework)
+                {
+                    LinkArgs.Add("-framework");
+                    LinkArgs.Add(Framework.Name);
+                }""")
     objc = 'LinkArgs.Add("-ObjC");'
     source = replace_once(source, objc, objc + r'''
-            // XCodeCross UE 5.9: precompiled Swift objects, weak MarketplaceKit, optional external LLD.
+            // XCodeCross UE 5.9: precompiled Swift objects and external LLD.
             string ld = Environment.GetEnvironmentVariable("XCROSS_LD64")!;
-            string fw = Environment.GetEnvironmentVariable("XCROSS_MARKETPLACE_DIR")!;
             LinkArgs.Add("--ld-path=\"" + ld.Replace('\\', '/') + "\"");
-            LinkArgs.Add("-L\"" + DeviceSDKDir.FullName.Replace('\\', '/') + "/usr/lib/swift\"");
-            LinkArgs.Add("-F\"" + fw.Replace('\\', '/') + "\"");''')
+            LinkArgs.Add("-L\"" + DeviceSDKDir.FullName.Replace('\\', '/') + "/usr/lib/swift\"");''')
     # Put Launch before archives to avoid pulling the example main from libOpus.a.
     start = source.index("foreach (FileItem InputFile in LinkEnvironment.InputFiles)",
                          source.index("if (LinkEnvironment.bCreateMapFile)"))
@@ -58,6 +75,17 @@ def overrides(ubt, dest):
     # UBT launches a second copy in WriteMetadata mode without -RootDirectory.
     insert("UnrealBuildTool.cs", "private static int Main(string[] ArgumentsArray)",
            'if (LocalIOSPlatformSDK.Enabled) Unreal.LocationOverride.RootDirectory = new DirectoryReference(Environment.GetEnvironmentVariable("XCROSS_UE_ROOT")!);')
+    # In 5.9 -NoUBTMakefiles disables parallel preloading, but LoadMakefile can still
+    # reuse a graph whose extraction actions describe an earlier version of a ZIP.
+    insert("System/TargetMakefile.cs",
+           "public static bool IsValidForSourceFiles(TargetMakefile Makefile, FileReference? ProjectFile, "
+           "UnrealTargetPlatform Platform, ISourceFileWorkingSet WorkingSet, ILogger Logger, out string? ReasonNotLoaded)",
+           """if (LocalIOSPlatformSDK.Enabled && Platform == UnrealTargetPlatform.IOS &&
+                !ExtractIOSFrameworkMode.ArchivesAreCurrent(Makefile))
+            {
+                ReasonNotLoaded = "iOS framework archive changed";
+                return false;
+            }""")
     name = "Platform/IOS/UEBuildIOS.cs"
     factory = "return new IOSToolChain(Target, ProjectSettings, Options, Logger);"
     src = replace_once(read(name), factory, """// XCodeCross: leave other Apple platforms on their original toolchain.

@@ -15,12 +15,26 @@ class AdapterTests(unittest.TestCase):
         original = ROOT / "ue5-patch/UBT/WindowsCrossIOSToolChain.cs"
         built = adapt_toolchain(original.read_text(encoding="utf-8-sig"))
         for marker in ("LinkAction.RootPaths = LinkEnvironment.RootPaths;",
-                       "AdditionalFrameworks.Where(f => f.bLinkFramework)",
-                       "XCROSS_MARKETPLACE_DIR", "XCROSS_LD64", "-fclang-abi-compat=4"):
+                       "partial class WindowsCrossIOSToolChain",
+                       "LocalFrameworkDirectory(Framework, CompileEnvironment.Platform",
+                       "LocalFrameworkDirectory(Framework, LinkEnvironment.Platform",
+                       "LinkAction.PrerequisiteItems.UnionWith(FrameworkPrerequisites(",
+                       "XCROSS_LD64", "-fclang-abi-compat=4"):
             self.assertEqual(built.count(marker), 1, marker)
         inputs = built.index("foreach (FileItem InputFile", built.index('LinkArgs.Add("-ObjC")'))
         self.assertLess(inputs, built.index("foreach (FileReference Library in LinkEnvironment.Libraries)"))
         self.assertNotIn("GetEnvironmentBasePaths(LinkEnvironment)", built)
+
+    def test_framework_dependencies_precede_strong_and_weak_link_selection(self):
+        template = ROOT / "ue5-patch/UBT/WindowsCrossIOSToolChain.cs"
+        built = adapt_toolchain(template.read_text(encoding="utf-8-sig"))
+        link = built[built.index("public override FileItem LinkFiles"):]
+        self.assertNotIn("XCROSS_MARKETPLACE_DIR", built)
+        self.assertNotIn("Framework.GetFrameworkDirectory(", built)
+        self.assertLess(link.index("FrameworkPrerequisites("), link.index("LinkEnvironment.WeakFrameworks.Contains"))
+        self.assertLess(link.index("LocalFrameworkDirectory("), link.index("if (Framework.bLinkFramework)"))
+        self.assertLess(link.index("if (Framework.bLinkFramework)"), link.index("LinkArgs.Add(Framework.Name)"))
+        self.assertIn('LinkArgs.Add("-weak_framework")', link)
 
     def test_ambiguous_or_missing_marker_fails_closed(self):
         for source in ("none", "x x"):
