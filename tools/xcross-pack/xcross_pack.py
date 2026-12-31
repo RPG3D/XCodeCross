@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import mmap
 import os
 import plistlib
 import re
@@ -36,10 +37,11 @@ from typing import Any
 # Allow importing shared xcross_core & sibling pack helpers regardless of cwd
 _PACK_DIR = Path(__file__).resolve().parent
 _TOOLS_DIR = _PACK_DIR.parent
-for _p in (str(_TOOLS_DIR), str(_PACK_DIR)):
+for _p in (str(_TOOLS_DIR), str(_PACK_DIR), str(_TOOLS_DIR / "xcross-deploy")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from xcross_device.ipa_inspect import inspect_macho_file  # noqa: E402
 from xcross_core.profile import XcodeProfile, load_profile, normalize_platform_key  # noqa: E402
 from xcross_dmg import create_udzo_dmg_from_dir  # noqa: E402
 from xcross_icns import generate_icns  # noqa: E402
@@ -67,6 +69,35 @@ def is_macho_file(path: Path) -> bool:
         return hdr in MACH_O_MAGICS
     except OSError:
         return False
+
+
+def ios_executable(path: Path) -> Path:
+    """The kernel must map the executable header in __TEXT, relative to each slice."""
+    def executable_slices(binary):
+        return [s for s in inspect_macho_file(binary) if s["filetype"] == 2]
+
+    images = executable_slices(path)
+    if all(s.get("text_fileoff") == 0 for s in images):
+        return path
+
+    # Older UBT builds also emitted a broken .stripped file. Only use the
+    # original when its LC_UUID confirms that it is the same linked build.
+    linked = path.with_suffix("")
+    if path.suffix == ".stripped" and linked.is_file():
+        original = executable_slices(linked)
+        ids = [(s["arch"], s["uuid"]) for s in images]
+        if (all(uid for _, uid in ids) and ids == [(s["arch"], s["uuid"]) for s in original]
+                and all(s.get("text_fileoff") == 0 for s in original)):
+            print(f"[pack] Invalid __TEXT offset after strip. Using matching linked executable: {linked}")
+            return linked
+    raise ValueError(f"{path}: __TEXT must start at file offset 0 (iOS EBADMACHO). Use the linked executable.")
+
+
+def uses_ue_scene_delegate(binary: Path) -> bool:
+    # UE's Objective-C class names survive symbol stripping. Older UE versions
+    # start the game thread in the app delegate and must not opt into scenes.
+    with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        return all(image.find(name) >= 0 for name in (b"\0IOSAppDelegate\0", b"\0IOSSceneDelegate\0"))
 
 
 def find_rcodesign(explicit: Path | None) -> Path:
@@ -299,6 +330,7 @@ def generate_info_plist(
     target_platform: str = "iphoneos",
     icon_name: str | None = None,
     extra_plist_vars: dict[str, str] | None = None,
+    ue_scene_delegate: bool = False,
 ) -> None:
     pkey = normalize_platform_key(target_platform)
     is_macos = pkey == "macosx"
@@ -368,6 +400,17 @@ def generate_info_plist(
                 "UIInterfaceOrientationLandscapeRight",
             ],
         }
+        if ue_scene_delegate:
+            # UEDeployIOS.cs: UIKit calls IOSSceneDelegate.StartEngine on scene connection.
+            manifest = data.setdefault("UIApplicationSceneManifest", {})
+            manifest.setdefault("UIApplicationSupportsMultipleScenes", False)
+            roles = manifest.setdefault("UISceneConfigurations", {})
+            role = "UIWindowSceneSessionRoleApplication"
+            if not roles.get(role):
+                roles[role] = [{}]
+            for scene in roles[role]:
+                scene.setdefault("UISceneConfigurationName", "Default Configuration")
+                scene.setdefault("UISceneDelegateClassName", "IOSSceneDelegate")
         if has_storyboard:
             defaults["UILaunchStoryboardName"] = "LaunchScreen"
 
@@ -774,14 +817,16 @@ def main() -> int:
             notarize_and_staple(rcodesign, dmg_out or app_dir, api_key)
         return 0
 
-    # iOS / iOS Simulator packaging path (100% backward compatible)
+    # Validate before replacing an existing app or starting a signing operation.
+    binary = ios_executable(args.binary)
+    ue_scene_delegate = uses_ue_scene_delegate(binary)
     payload_dir = args.out_dir / "Payload"
     app_dir = payload_dir / f"{args.app_name}.app"
     if app_dir.exists():
         shutil.rmtree(app_dir)
     app_dir.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(args.binary, app_dir / exe_name)
+    shutil.copy2(binary, app_dir / exe_name)
 
     has_storyboard = False
     if args.template_dir and args.template_dir.exists():
@@ -821,6 +866,7 @@ def main() -> int:
         sdk_dir=args.sdk_dir,
         base_plist=args.base_plist,
         has_storyboard=has_storyboard,
+        ue_scene_delegate=ue_scene_delegate,
         target_platform=target_platform,
     )
 

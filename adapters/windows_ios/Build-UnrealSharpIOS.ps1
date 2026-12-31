@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Engine,
     [Parameter(Mandatory)][string]$Project,
     [string]$Target,
+    [ValidateSet('Development','Shipping')][string]$Configuration = 'Development',
     [string]$MonoIOS,
     [string]$Profile,
     [switch]$RebuildTool
@@ -16,8 +17,8 @@ $glue = Join-Path $dir 'Intermediate/UnrealSharp/UHT/Game'
 $marker = Join-Path $glue 'LastBuildTarget.txt'
 $module = [IO.Path]::GetFileNameWithoutExtension($projectFile)
 $binding = Join-Path $glue "$module/$module.csproj"
-$key = 'IOS-arm64-Development'
-$params = @('-B', "$PSScriptRoot/ue59.py", '--engine', $Engine, '--project', $projectFile, '--verify-mono')
+$key = "IOS-arm64-$Configuration"
+$params = @('-B', "$PSScriptRoot/ue59.py", '--engine', $Engine, '--project', $projectFile, '--configuration', $Configuration, '--verify-mono')
 if ($Target) { $params += @('--target', $Target) }
 if ($Profile) { $params += @('--profile', $Profile) }
 if ($RebuildTool) { $params += '--rebuild-tool' }

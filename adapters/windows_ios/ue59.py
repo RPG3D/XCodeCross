@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--engine", type=Path, required=True, help="UE install root containing Engine/")
     parser.add_argument("--project", type=Path, help="Omit to just generate and compile UBT")
     parser.add_argument("--target", help="Defaults to the project stem")
+    parser.add_argument("--configuration", choices=("Development", "Shipping"), default="Development")
     parser.add_argument("--verify-mono", action="store_true", help="Require UnrealSharp Mono and CoreLib symbols")
     parser.add_argument("--profile")
     parser.add_argument("--dotnet-sdk", default="10.0.302")
@@ -76,14 +77,15 @@ def main():
     require(ROOT / "bin/xcross-cxx.exe", ROOT / "bin/xcross-libtool.exe",
             engine / "Binaries/IOS/UnrealGame.target")
     env.update(XCROSS_LOCAL_IOS="1", XCROSS_UE_ROOT=str(engine.parent))
-    cmd = ["dotnet", DLL, target, "IOS", "Development", f"-Project={project}",
+    cmd = ["dotnet", DLL, target, "IOS", args.configuration, f"-Project={project}",
            f"-RootDirectory={engine.parent}", "-architecture=arm64", "-NoUBA", "-NoHotReload",
            "-NoUBTMakefiles", "-SkipDeploy", f"-MaxParallelActions={args.jobs}",
-           f"-Log={WORK / 'ios-development.log'}"]
+           f"-Log={WORK / ('ios-' + args.configuration.lower() + '.log')}"]
     if args.force_headers:
         cmd.append("-ForceHeaderGeneration")
     subprocess.run(cmd, cwd=WORK, env=env, check=True)
-    output = project.parent / "Binaries/IOS" / target
+    name = target if args.configuration == "Development" else f"{target}-IOS-{args.configuration}"
+    output = project.parent / "Binaries/IOS" / name
     verify_game(env, output, args.verify_mono)
 
 

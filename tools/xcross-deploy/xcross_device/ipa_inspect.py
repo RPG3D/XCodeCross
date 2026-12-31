@@ -116,6 +116,7 @@ def _parse_slice(stream: IO[bytes], offset: int, size: int, signatures: bool) ->
             segment = commands[pos + 8 : pos + 24].rstrip(b"\0")
             if segment == b"__TEXT":
                 info["text_vmaddr"] = struct.unpack_from("<Q", commands, pos + 24)[0]
+                info["text_fileoff"] = struct.unpack_from("<Q", commands, pos + 40)[0]
             elif segment == b"__DWARF":
                 nsections = struct.unpack_from("<I", commands, pos + 64)[0]
                 if 72 + nsections * 80 > step:

@@ -530,8 +530,9 @@ namespace UnrealBuildTool
 				return OutputFiles;
 			}
 
-			// Native Windows llvm-strip on Shipping/explicit strip requests (no /bin/sh or touch)
-			if (Target.IOSPlatform.bStripSymbols || Target.Configuration == UnrealTargetConfiguration.Shipping)
+			// Package the linked executable directly. Windows llvm-strip can move
+			// __TEXT past the Mach-O header on large arm64 images (iOS EBADMACHO).
+			if (BinaryLinkEnvironment.bIsBuildingDLL && (Target.IOSPlatform.bStripSymbols || Target.Configuration == UnrealTargetConfiguration.Shipping))
 			{
 				FileReference StripExe = FileReference.Combine(XCrossRoot, "bin", "xcross-strip.exe");
 				if (FileReference.Exists(StripExe))
@@ -540,7 +541,7 @@ namespace UnrealBuildTool
 					Action StripAction = Graph.CreateAction(ActionType.CreateAppBundle);
 					StripAction.WorkingDirectory = Unreal.EngineSourceDirectory;
 					StripAction.CommandPath = StripExe;
-					StripAction.CommandArguments = $"{(BinaryLinkEnvironment.bIsBuildingDLL ? "-x" : "-S")} \"{Executable.AbsolutePath}\" -o \"{StrippedOut.AbsolutePath}\"";
+					StripAction.CommandArguments = $"-x \"{Executable.AbsolutePath}\" -o \"{StrippedOut.AbsolutePath}\"";
 					StripAction.PrerequisiteItems.Add(Executable);
 					StripAction.ProducedItems.Add(StrippedOut);
 					StripAction.bCanExecuteRemotely = false;

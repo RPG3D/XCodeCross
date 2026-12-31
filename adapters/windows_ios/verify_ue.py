@@ -1,4 +1,4 @@
-"""Validate a Development Game receipt and its device image, optionally with Mono."""
+"""Validate a Development or Shipping Game receipt and its device image, optionally with Mono."""
 import argparse
 import json
 from pathlib import Path
@@ -9,8 +9,14 @@ from common import verify_image
 
 def verify_game(env, image, mono=False):
     receipt = json.loads(image.with_name(image.name + ".target").read_text(encoding="utf-8-sig"))
-    expected = {"TargetName": image.name, "TargetType": "Game", "Architecture": "arm64",
-                "Configuration": "Development", "Platform": "IOS"}
+    target = receipt["TargetName"]
+    config = receipt["Configuration"]
+    if config not in ("Development", "Shipping"):
+        raise ValueError(f"Unsupported iOS configuration: {config}")
+    expected_name = target if config == "Development" else f"{target}-IOS-{config}"
+    if image.name != expected_name:
+        raise ValueError(f"Expected executable {expected_name}, got {image.name}")
+    expected = {"TargetType": "Game", "Architecture": "arm64", "Platform": "IOS"}
     for key, value in expected.items():
         if receipt.get(key) != value:
             raise ValueError(f"Expected {key}={value}, got {receipt.get(key)}")
